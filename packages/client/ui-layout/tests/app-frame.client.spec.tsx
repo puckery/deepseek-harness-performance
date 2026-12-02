@@ -795,6 +795,78 @@ describe('sidebar drawer', () => {
     expect(frame.querySelector('[data-sidebar-mask]')).toBe(mask)
   })
 
+  it('locks active rightbar preview and files bodies during sash drags while skipping hidden retained sessions', () => {
+    const { frame, instance } = mountFrame(1920, (key) => {
+      if (key === 'main') {
+        return <div data-testid="main-content"><div data-conversation-scroll /></div>
+      }
+      if (key === 'rightbar') {
+        return (
+          <div data-testid="rightbar-content">
+            <div hidden>
+              <div data-sidebar-right-panel data-testid="hidden-panel">
+                <div data-textpreview-content><div data-textpreview-body data-testid="hidden-body" /></div>
+              </div>
+            </div>
+            <div data-sidebar-right-panel data-testid="active-panel">
+              <div data-textpreview-content data-testid="preview-content">
+                <div data-textpreview-body data-testid="preview-body" />
+                <aside data-files-navigator-mode="push" data-testid="push-nav" />
+              </div>
+              <div data-files-content data-testid="files-content">
+                <aside data-files-navigator="p1" data-testid="files-nav" />
+              </div>
+            </div>
+          </div>
+        )
+      }
+      return <div data-testid={`${key}-content`} />
+    })
+    act(() => { instance.actions.openRightbar(true, false) })
+    expect(frame.dataset.rightbarSlide).toBe('open')
+    const previewContent = frame.querySelector<HTMLElement>('[data-testid="preview-content"]')!
+    const previewBody = frame.querySelector<HTMLElement>('[data-testid="preview-body"]')!
+    const pushNav = frame.querySelector<HTMLElement>('[data-testid="push-nav"]')!
+    const filesContent = frame.querySelector<HTMLElement>('[data-testid="files-content"]')!
+    const filesNav = frame.querySelector<HTMLElement>('[data-testid="files-nav"]')!
+    const hiddenBody = frame.querySelector<HTMLElement>('[data-testid="hidden-body"]')!
+    const activePanel = frame.querySelector<HTMLElement>('[data-testid="active-panel"]')!
+    const hiddenPanel = frame.querySelector<HTMLElement>('[data-testid="hidden-panel"]')!
+
+    const rightHandle = handleFor(frame, 'rightbar')
+    pointer(rightHandle, 'pointerdown', 1056)
+    expect(previewContent.style.overflow).toBe('hidden')
+    expect(previewBody.style.position).toBe('absolute')
+    expect(previewBody.style.contain).toBe('strict')
+    expect(pushNav.style.position).toBe('absolute')
+    expect(pushNav.style.contain).toBe('strict')
+    expect(filesContent.style.overflow).toBe('hidden')
+    expect(filesNav.style.position).toBe('absolute')
+    expect(filesNav.style.contain).toBe('strict')
+    expect(hiddenBody.style.position).toBe('')
+    pointer(rightHandle, 'pointermove', 1100)
+    act(flushFrames)
+    expect(activePanel.style.getPropertyValue('--dsh-sidebar-right-panel-width')).toBe('820px')
+    expect(hiddenPanel.style.getPropertyValue('--dsh-sidebar-right-panel-width')).toBe('')
+    pointer(rightHandle, 'pointerup', 1100)
+    expect(previewContent.style.overflow).toBe('')
+    expect(previewBody.style.position).toBe('')
+    expect(previewBody.style.contain).toBe('')
+    expect(pushNav.style.position).toBe('')
+    expect(filesContent.style.overflow).toBe('')
+    expect(filesNav.style.position).toBe('')
+
+    // Left sidebar drag while rightbar is open also locks and unlocks rightbar bodies.
+    const leftHandle = handleFor(frame, 'sidebar')
+    pointer(leftHandle, 'pointerdown', 280)
+    expect(previewBody.style.position).toBe('absolute')
+    pointer(leftHandle, 'pointerup', 300)
+    expect(previewBody.style.position).toBe('')
+
+    act(() => { instance.actions.closeRightbar() })
+    expect(frame.dataset.rightbarSlide).toBe('close')
+  })
+
   it('closes the drawer on navigation and restores the rail at 768px', () => {
     frameWidth = 767
     const { frame, instance, sidebarOwner } = mountFrame()

@@ -256,7 +256,7 @@ function Surface({
       window.removeEventListener('pointercancel', onPointerRelease, true)
       if (settleTimer !== null) clearTimeout(settleTimer)
     }
-  }, [remeasure, state, canSplit])
+  }, [remeasure, state.rootId, state.nodes, state.tabs, canSplit])
   useEffect(() => { onRoom?.(fits) }, [fits, onRoom])
 
   /** Why a pane cannot split right now: the budget first, then its own width. */

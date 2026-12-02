@@ -18,14 +18,18 @@
 }
 
 /* Dragging or resizing the OS window writes widths at pointer cadence;
-   easing them would detach the column from the pointer. */
+   easing them would detach the column from the pointer. Discrete sidebar and
+   rightbar slides also snap the grid track in one frame while the panel slides
+   on the GPU compositor, avoiding 72 frames of transcript/code relayout. */
 .frame[data-dragging],
 .frame[data-window-resizing],
-.frame[data-sidebar-slide] {
+.frame[data-sidebar-slide],
+.frame[data-rightbar-slide] {
   transition: none;
 }
 
-.frame[data-sidebar-slide] > .handle {
+.frame[data-sidebar-slide] > .handle,
+.frame[data-rightbar-slide] > .handle {
   transition: none;
 }
 

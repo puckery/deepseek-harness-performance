@@ -68,6 +68,41 @@ const SHIKI_PRE_PROPS = {
 /** Completed-line group size; React reconciles groups while the DOM remains line-for-line identical. */
 const STREAMING_LINE_GROUP_SIZE = 32
 
+/** Numbered code blocks past this line count wrap 32-line groups in content-visibility chunks. */
+const CODE_CHUNK_THRESHOLD = 128
+
+function chunkStyle(start: number, count: number): CSSProperties {
+  return {
+    '--dsl-code-chunk-start': start,
+    '--dsl-code-chunk-lines': count,
+  } as CSSProperties
+}
+
+/**
+ * Group shiki's flat `.line` spans into 32-line `content-visibility: auto` chunks for long numbered blocks
+ * while keeping `pre.textContent` and `.line` document order byte-for-byte identical.
+ */
+function chunkNumberedCodeHtml(html: string): string {
+  const codeStart = html.indexOf('<code>')
+  const codeEnd = html.lastIndexOf('</code>')
+  /* v8 ignore next -- shiki's codeToHtml always emits `<pre ...><code>...</code></pre>`. */
+  if (codeStart < 0 || codeEnd <= codeStart) return html
+  const inner = html.slice(codeStart + 6, codeEnd)
+  const parts = inner.split('\n<span class="line">')
+  /* v8 ignore next -- callers invoke chunkNumberedCodeHtml only past CODE_CHUNK_THRESHOLD lines. */
+  if (parts.length <= CODE_CHUNK_THRESHOLD || !parts[0]?.startsWith('<span class="line">')) return html
+  const chunks: string[] = []
+  for (let start = 0; start < parts.length; start += STREAMING_LINE_GROUP_SIZE) {
+    const end = Math.min(start + STREAMING_LINE_GROUP_SIZE, parts.length)
+    const joined = parts.slice(start, end).join('\n<span class="line">')
+    const chunkInner = start > 0 ? `\n<span class="line">${joined}` : joined
+    chunks.push(
+      `<span class="${css.lineChunk}" style="--dsl-code-chunk-start:${String(start)};--dsl-code-chunk-lines:${String(end - start)}">${chunkInner}</span>`,
+    )
+  }
+  return `${html.slice(0, codeStart + 6)}${chunks.join('')}${html.slice(codeEnd)}`
+}
+
 /** Line class per row kind; context rows keep the block's default ink. */
 const DIFF_ROW_CLASS: Record<DiffRow['kind'], string | undefined> = {
   add: css.diffAdd,
@@ -115,6 +150,7 @@ export function CodeBlock({
   const diffRows = useMemo(() => ((diff ?? isDiffFenceLanguage(lang)) ? parseDiffFence(trimmed) : undefined),
     [trimmed, lang, diff])
   const sourceLines = lineNumbers ? trimmed.split('\n') : undefined
+  const chunked = sourceLines !== undefined && sourceLines.length > CODE_CHUNK_THRESHOLD
   const rootRef = useRef<HTMLDivElement>(null)
   // Diff rows join the same viewport gate as grammar-highlighted fences, so an
   // off-screen fence paints its row colors without tokenizing the body.
@@ -137,6 +173,7 @@ export function CodeBlock({
   const lineCacheRef = useRef<{
     code: string
     lang: string | undefined
+    chunked: boolean
     generation: number
     frame: StreamingHighlightFrame
     groups: ReactNode[]
@@ -155,7 +192,7 @@ export function CodeBlock({
     }
     if (streaming !== true) {
       const previous = lineCacheRef.current
-      if (previous !== null && previous.code === trimmed && previous.lang === lang) {
+      if (previous !== null && previous.code === trimmed && previous.lang === lang && previous.chunked === chunked) {
         settledRef.current = true
         return previous.body
       }
@@ -176,10 +213,10 @@ export function CodeBlock({
       return undefined
     }
     const previous = lineCacheRef.current
-    if (previous?.frame === frame && previous.code === trimmed && previous.lang === lang) {
+    if (previous?.frame === frame && previous.code === trimmed && previous.lang === lang && previous.chunked === chunked) {
       return previous.body
     }
-    const sameGeneration = previous?.generation === frame.generation
+    const sameGeneration = previous?.generation === frame.generation && previous.chunked === chunked
     const groups = sameGeneration ? [...previous.groups] : []
     let pending = sameGeneration ? [...previous.pending] : []
     let nextLine = sameGeneration ? previous.nextLine : 0
@@ -188,23 +225,28 @@ export function CodeBlock({
       nextLine += 1
       if (pending.length !== STREAMING_LINE_GROUP_SIZE) continue
       const start = nextLine - pending.length
-      groups.push(<Fragment key={start}>{pending}</Fragment>)
+      groups.push(chunked
+        ? <span key={start} className={css.lineChunk} style={chunkStyle(start, pending.length)}>{pending}</span>
+        : <Fragment key={start}>{pending}</Fragment>)
       pending = []
     }
     const tail = frame.tail.map((line, index) => renderLine(line, nextLine + index))
-    const tailGroup = <Fragment key={nextLine - pending.length}>{[...pending, ...tail]}</Fragment>
+    const tailStart = nextLine - pending.length
+    const tailNodes = [...pending, ...tail]
+    const tailGroup = chunked
+      ? <span key={tailStart} className={css.lineChunk} style={chunkStyle(tailStart, tailNodes.length)}>{tailNodes}</span>
+      : <Fragment key={tailStart}>{tailNodes}</Fragment>
     const body = <pre {...SHIKI_PRE_PROPS}><code>{groups}{tailGroup}</code></pre>
     lineCacheRef.current = {
-      code: trimmed, lang, generation: frame.generation, frame, groups, pending, nextLine, body,
+      code: trimmed, lang, chunked, generation: frame.generation, frame, groups, pending, nextLine, body,
     }
     return body
-  }, [streaming, highlighting, diffRows, trimmed, lang, loaded])
-  const html = useMemo(
-    () => (diffRows === undefined && highlighting && streaming !== true && streamedBody === undefined
-      ? highlightToHtml(trimmed, lang)
-      : undefined),
-    [diffRows, streaming, highlighting, streamedBody, trimmed, lang, loaded],
-  )
+  }, [streaming, highlighting, diffRows, trimmed, lang, loaded, chunked])
+  const html = useMemo(() => {
+    if (diffRows !== undefined || !highlighting || streaming === true || streamedBody !== undefined) return undefined
+    const highlighted = highlightToHtml(trimmed, lang)
+    return highlighted !== undefined && chunked ? chunkNumberedCodeHtml(highlighted) : highlighted
+  }, [diffRows, streaming, highlighting, streamedBody, trimmed, lang, loaded, chunked])
   const [copied, setCopied] = useState(false)
   const [localWrapped, setWrapped] = useState(true)
   const wrapped = wrap ?? localWrapped
@@ -232,9 +274,27 @@ export function CodeBlock({
       ? streamedBody
       : html === undefined
         ? (
-          <pre className={css.plain}><code>{sourceLines === undefined ? trimmed : sourceLines.map((line, index) => (
-            <Fragment key={index}>{index > 0 && '\n'}<span className="line">{line}</span></Fragment>
-          ))}</code></pre>
+          <pre className={css.plain}><code>{sourceLines === undefined
+            ? trimmed
+            : chunked
+              ? Array.from(
+                { length: Math.ceil(sourceLines.length / STREAMING_LINE_GROUP_SIZE) },
+                (_, groupIndex) => {
+                  const start = groupIndex * STREAMING_LINE_GROUP_SIZE
+                  const slice = sourceLines.slice(start, start + STREAMING_LINE_GROUP_SIZE)
+                  return (
+                    <span key={start} className={css.lineChunk} style={chunkStyle(start, slice.length)}>
+                      {slice.map((line, offset) => {
+                        const index = start + offset
+                        return <Fragment key={index}>{index > 0 && '\n'}<span className="line">{line}</span></Fragment>
+                      })}
+                    </span>
+                  )
+                },
+              )
+              : sourceLines.map((line, index) => (
+                <Fragment key={index}>{index > 0 && '\n'}<span className="line">{line}</span></Fragment>
+              ))}</code></pre>
         )
         : (
           <div dangerouslySetInnerHTML={{ __html: html }} />

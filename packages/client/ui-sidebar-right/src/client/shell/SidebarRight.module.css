@@ -95,6 +95,19 @@
   transition: none;
 }
 
+:global([data-rightbar-slide]) .panel :global([data-dockkit-host='dock']),
+:global([data-rightbar-slide]) .panel :global([data-dockkit-empty]),
+:global([data-rightbar-slide]) .panel :global([data-dockkit-divider]) {
+  will-change: transform;
+}
+
+/* Isolate the sliding dock cell during open/close so its transform transition
+   never invalidates outer grid/anchor layout or repaints code chunks per frame,
+   while leaving fixed Tooltips unconstrained once the slide settles. */
+:global([data-rightbar-slide]) .panel :global([data-dockkit-host='dock']) {
+  contain: strict;
+}
+
 /* An item mounted by the opening has no closed style to slide from; it starts
    at the closed position like the items already mounted. Only an opening
    marks the panel, so items that mount while it stays open, or that a

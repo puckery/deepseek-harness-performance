@@ -165,6 +165,9 @@
   min-width: 0;
   min-height: 0;
   pointer-events: auto;
+  /* Stop --dsh-sidebar-width inheritance before tab chrome and bodies: only
+     [data-dockkit-host] reads it for the right sidebar's slide transform. */
+  --dsh-sidebar-width: 0px;
 }
 
 .tabHost:not(.float),
@@ -183,6 +186,7 @@
 .tabHostBody {
   position: relative;
   min-width: 0;
+  contain: layout style;
 }
 
 .tabLayoutDivider {

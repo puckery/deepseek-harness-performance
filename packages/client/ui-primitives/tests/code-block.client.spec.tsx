@@ -156,6 +156,40 @@ describe('CodeBlock', () => {
     expect(gutter()).toBe('3ch')
   })
 
+  it.each(['ts', 'unregistered'])('chunks long numbered %s blocks past 128 lines while preserving textContent and counter offsets', (lang) => {
+    const code = Array.from({ length: 140 }, (_, index) => `const line_${String(index + 1)} = ${String(index + 1)}`).join('\n')
+    const view = render(<CodeBlock code={`${code}\n`} lang={lang} lineNumbers />)
+    const chunks = [...view.container.querySelectorAll<HTMLElement>('pre code > span[style*="--dsl-code-chunk-start"]')]
+    expect(chunks).toHaveLength(5)
+    expect(chunks.map(chunk => [
+      chunk.style.getPropertyValue('--dsl-code-chunk-start'),
+      chunk.style.getPropertyValue('--dsl-code-chunk-lines'),
+    ])).toEqual([['0', '32'], ['32', '32'], ['64', '32'], ['96', '32'], ['128', '12']])
+    expect(view.container.querySelectorAll('pre .line')).toHaveLength(140)
+    expect(view.container.querySelector('pre')!.textContent).toBe(code)
+  })
+
+  it('chunks long streaming numbered blocks and retains completed chunk DOM on settle', () => {
+    const lines = (count: number) => Array.from({ length: count }, (_, index) => `const v${String(index)} = ${String(index)}`).join('\n')
+    const firstCode = lines(135)
+    const view = render(<CodeBlock code={firstCode} lang="ts" streaming lineNumbers />)
+    const chunks = [...view.container.querySelectorAll<HTMLElement>('pre code > span[style*="--dsl-code-chunk-start"]')]
+    expect(chunks).toHaveLength(5)
+    expect(chunks[4]?.style.getPropertyValue('--dsl-code-chunk-start')).toBe('128')
+    expect(chunks[4]?.style.getPropertyValue('--dsl-code-chunk-lines')).toBe('7')
+    const firstChunk = chunks[0]
+    expect(view.container.querySelectorAll('pre .line')).toHaveLength(135)
+    expect(view.container.querySelector('pre')!.textContent).toBe(firstCode)
+    const grownCode = lines(165)
+    view.rerender(<CodeBlock code={grownCode} lang="ts" streaming lineNumbers />)
+    const grownChunks = [...view.container.querySelectorAll<HTMLElement>('pre code > span[style*="--dsl-code-chunk-start"]')]
+    expect(grownChunks).toHaveLength(6)
+    expect(grownChunks[0]).toBe(firstChunk)
+    expect(view.container.querySelector('pre')!.textContent).toBe(grownCode)
+    view.rerender(<CodeBlock code={grownCode} lang="ts" lineNumbers />)
+    expect(view.container.querySelector('pre code > span[style*="--dsl-code-chunk-start"]')).toBe(firstChunk)
+  })
+
   it('renders the plain arm for an unknown language with the text verbatim', () => {
     const view = render(<CodeBlock code={'IDENTIFICATION DIVISION.'} lang="cobol" />)
     expect(view.container.querySelector('pre.shiki')).toBeNull()

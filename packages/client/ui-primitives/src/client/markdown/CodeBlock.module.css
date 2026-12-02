@@ -125,7 +125,8 @@
   white-space: normal;
 }
 
-.numbered :where(pre) code > :global(.line) {
+.numbered :where(pre) code > :global(.line),
+.numbered :where(pre) code > .lineChunk > :global(.line) {
   position: relative;
   display: block;
   min-height: 1lh;
@@ -134,7 +135,8 @@
   white-space: var(--dsl-code-block-line-white-space, pre-wrap);
 }
 
-.numbered :where(pre) code > :global(.line)::before {
+.numbered :where(pre) code > :global(.line)::before,
+.numbered :where(pre) code > .lineChunk > :global(.line)::before {
   position: absolute;
   inset-inline-start: 0;
   width: var(--dsl-code-block-line-number-width);
@@ -142,6 +144,24 @@
   text-align: end;
   content: counter(source-line);
   user-select: none;
+}
+
+/* Long numbered code blocks group 32 lines per chunk so off-screen tokens skip
+   style, layout, PrePaint, and paint while preserving independent line-number counters. */
+.lineChunk {
+  display: block;
+  counter-reset: source-line var(--dsl-code-chunk-start, 0);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--dsl-code-chunk-lines, 32) * 1lh);
+  contain-intrinsic-inline-size: auto none;
+}
+
+/* Keep unwrapped chunks expanded to their widest visible line so content-visibility's
+   paint containment never clips horizontal scrolling. */
+.numbered[data-code-wrap='false'] :where(pre) code,
+.numbered[data-code-wrap='false'] .lineChunk {
+  width: max-content;
+  min-width: 100%;
 }
 
 /* Diff fences paint full-bleed rows with the Sidebar file diff's row colors;

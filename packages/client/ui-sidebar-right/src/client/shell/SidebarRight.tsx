@@ -228,32 +228,6 @@ function TabSlot({
     : <div key={id} className={css.tabBody} data-sidebar-right-tab={tab.id} data-sidebar-right-occurrence={id}>{content}</div>
 }
 
-/**
- * Dispatch a tab's body to its registered type.
- *
- * A kind with no registrant is a real state, not a defect: a session log can
- * carry a tab whose type shipped in a plugin that is no longer mounted. Saying so
- * is better than an empty pane.
- */
-function bodiesFor(panel: PanelProps): TabRenderer {
-  const { t, ...rest } = panel
-  // Slot dispatch selects a type; the record key separates bodies of that type.
-  return tab => (
-    <TabSlot
-      key={tab.id}
-      {...rest}
-      tab={tab}
-      seat="sidebar.right.pane.tab"
-      fallback={<p className={css.unavailable} data-sidebar-right-unavailable>{t('tab.unavailable')}</p>}
-    />
-  )
-}
-
-/** Dispatch a tab's title to its registered type; without one the chip shows the title captured at open time. */
-function titlesFor(panel: PanelProps): TabRenderer {
-  return tab => <TabSlot key={tab.id} {...panel} tab={tab} seat="sidebar.right.pane.tab.title" fallback={tab.title} />
-}
-
 /** Expand-to-viewport glyph from the shared product artwork. */
 function FullscreenGlyph(): ReactNode {
   return (
@@ -314,10 +288,61 @@ function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFulls
  * anchored to the frame's right edge and slid off it while collapsed.
  */
 function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement | null> }): ReactNode {
-  const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen, panelRef } = panel
+  const {
+    sessionId, surface, actions, t, openTab, closeTab, splitPane, toggleFullscreen, width, reportRoom, fullscreen,
+    panelRef, renderSlot, occurrence, useTabTypes, useTabNavigation, useStore, shortcuts, active, retainTab,
+  } = panel
   const { expanded } = surface.layout
-  const types = panel.useTabTypes(value => value)
+  const types = useTabTypes(value => value)
   const flash = panel.useFlash(value => value)
+  // Keep TabBody and DockLayout callbacks stable across expanded, opening, width, and flash
+  // updates so toggling or resizing the right sidebar never re-renders retained tab bodies,
+  // while still invalidating when a tab's occurrence identity changes (e.g., close + undo in one render).
+  const occurrenceSignature = Object.values(surface.layout.tabs)
+    .map(tab => `${tab.id}:${String(occurrence(tab).id)}`)
+    .join('|')
+  const intents = useMemo(
+    () => intentsFor(sessionId, actions, openTab, closeTab, splitPane),
+    [sessionId, actions, openTab, closeTab, splitPane],
+  )
+  const renderTab = useMemo((): TabRenderer => tab => (
+    <TabSlot
+      key={tab.id}
+      renderSlot={renderSlot}
+      occurrence={occurrence}
+      useTabTypes={useTabTypes}
+      useTabNavigation={useTabNavigation}
+      useStore={useStore}
+      fullscreen={fullscreen}
+      shortcuts={shortcuts}
+      active={active}
+      retainTab={retainTab}
+      tab={tab}
+      seat="sidebar.right.pane.tab"
+      fallback={<p className={css.unavailable} data-sidebar-right-unavailable>{t('tab.unavailable')}</p>}
+    />
+  ), [renderSlot, occurrence, occurrenceSignature, useTabTypes, useTabNavigation, useStore, fullscreen, shortcuts, active, retainTab, t])
+  const renderTabTitle = useMemo((): TabRenderer => tab => (
+    <TabSlot
+      key={tab.id}
+      renderSlot={renderSlot}
+      occurrence={occurrence}
+      useTabTypes={useTabTypes}
+      useTabNavigation={useTabNavigation}
+      useStore={useStore}
+      fullscreen={fullscreen}
+      shortcuts={shortcuts}
+      active={active}
+      retainTab={retainTab}
+      tab={tab}
+      seat="sidebar.right.pane.tab.title"
+      fallback={tab.title}
+    />
+  ), [renderSlot, occurrence, occurrenceSignature, useTabTypes, useTabNavigation, useStore, fullscreen, shortcuts, active, retainTab])
+  const keepMounted = useCallback(
+    (tab: TabRecord) => retainsBody(tab, types.find(type => type.kind === tab.kind)),
+    [types],
+  )
   // Each request plays at most once, and only on screen: the request current
   // when the panel mounts, or one arriving while its Session is hidden, is
   // already past. Hiding the Session ends a glow in progress.
@@ -326,8 +351,8 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
   useLayoutEffect(() => {
     if (flash === undefined || flash.serial === played.current) return undefined
     played.current = flash.serial
-    return panel.active ? flashPane(panelRef.current, flash) : undefined
-  }, [flash, panel.active, panelRef])
+    return active ? flashPane(panelRef.current, flash) : undefined
+  }, [flash, active, panelRef])
   // True from the render that opens the on-screen panel until a transition in
   // it ends, the panel closes, or it leaves the screen, which cancels the
   // slide; the stylesheet starts items mounted meanwhile at the closed position.
@@ -335,8 +360,8 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
   const [opening, setOpening] = useState(false)
   if (opened !== expanded) {
     setOpened(expanded)
-    setOpening(expanded && panel.active)
-  } else if (opening && !panel.active) {
+    setOpening(expanded && active)
+  } else if (opening && !active) {
     setOpening(false)
   }
   return (
@@ -363,16 +388,16 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
           minPaneFraction={0.2}
           canAddTab={paneId => guideIn(surface.layout, paneId) === undefined}
           canCloseTab={tabId => canCloseTab(surface, tabId)}
-          intents={intentsFor(sessionId, actions, openTab, panel.closeTab, panel.splitPane)}
-          labels={dockLabels(t, panel.shortcuts.find(entry => entry.id === 'pane.split'), panel.shortcuts.find(entry => entry.id === 'page.close'))}
-          renderTab={bodiesFor(panel)}
-          renderTabTitle={titlesFor(panel)}
-          active={panel.active}
-          keepMounted={tab => retainsBody(tab, types.find(type => type.kind === tab.kind))}
+          intents={intents}
+          labels={dockLabels(t, shortcuts.find(entry => entry.id === 'pane.split'), shortcuts.find(entry => entry.id === 'page.close'))}
+          renderTab={renderTab}
+          renderTabTitle={renderTabTitle}
+          active={active}
+          keepMounted={keepMounted}
           getTabTriggerProps={panel.getTabTriggerProps} tabMenuOpen={panel.tabMenuOpen}
           chrome={<PanelChrome
             sessionId={sessionId} fullscreen={fullscreen} actions={actions} t={t}
-            shortcuts={panel.shortcuts} toggleFullscreen={panel.toggleFullscreen}
+            shortcuts={shortcuts} toggleFullscreen={toggleFullscreen}
           />}
           onRoom={reportRoom}
         />

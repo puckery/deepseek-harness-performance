@@ -298,6 +298,7 @@ export function AppFrame({
   // re-toggle interrupts a running transition.
   const [animating, setAnimating] = useState(0)
   const [sidebarSlide, setSidebarSlide] = useState<'collapse' | 'expand' | null>(null)
+  const [rightbarSlide, setRightbarSlide] = useState<'open' | 'close' | null>(null)
   const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}:${centeredSidebar}`
   const previousToggle = useRef(trackToggle)
   const previousToggleParts = useRef({
@@ -314,9 +315,16 @@ export function AppFrame({
     && previousToggleParts.current.rightbarTrack === layoutInfo.rightbarTrack
     && previousToggleParts.current.centeredSidebar === centeredSidebar
     && previousToggleParts.current.sidebarCollapsed !== sidebarCollapsed
+  const pureRightbarToggle = previousViewport.current === viewport
+    && !drawer && !previousToggleParts.current.drawer
+    && previousToggleParts.current.centeredSidebar === centeredSidebar
+    && previousToggleParts.current.rightbarTrack !== layoutInfo.rightbarTrack
   const activeSidebarSlide: 'collapse' | 'expand' | null = pureSidebarToggle
     ? (sidebarCollapsed ? 'collapse' : 'expand')
     : (animateTracks ? sidebarSlide : null)
+  const activeRightbarSlide: 'open' | 'close' | null = pureRightbarToggle
+    ? (layoutInfo.rightbarTrack ? 'open' : 'close')
+    : (animateTracks ? rightbarSlide : null)
   useLayoutEffect(() => {
     const viewportChanged = previousViewport.current !== viewport
     previousViewport.current = viewport
@@ -330,6 +338,7 @@ export function AppFrame({
       }
       setAnimating(0)
       setSidebarSlide(null)
+      setRightbarSlide(null)
       return
     }
     if (previousToggle.current === trackToggle) return
@@ -339,6 +348,11 @@ export function AppFrame({
       && previousToggleParts.current.sidebarCollapsed !== sidebarCollapsed
       ? (sidebarCollapsed ? 'collapse' : 'expand')
       : null
+    const nextRightbarSlide = !drawer && !previousToggleParts.current.drawer
+      && previousToggleParts.current.centeredSidebar === centeredSidebar
+      && previousToggleParts.current.rightbarTrack !== layoutInfo.rightbarTrack
+      ? (layoutInfo.rightbarTrack ? 'open' : 'close')
+      : null
     previousToggle.current = trackToggle
     previousToggleParts.current = {
       sidebarCollapsed,
@@ -347,6 +361,7 @@ export function AppFrame({
       drawer,
     }
     setSidebarSlide(nextSlide)
+    setRightbarSlide(nextRightbarSlide)
     setAnimating(token => token + 1)
   }, [trackToggle, viewport, sidebarCollapsed, layoutInfo.rightbarTrack, centeredSidebar, drawer])
   useEffect(() => {
@@ -357,17 +372,18 @@ export function AppFrame({
     const settle = () => {
       setAnimating(0)
       setSidebarSlide(null)
+      setRightbarSlide(null)
     }
     const onTransitionEnd = (event: TransitionEvent) => {
       if (event.target === frame && event.propertyName === 'grid-template-columns') settle()
     }
     frame.addEventListener('transitionend', onTransitionEnd)
-    const timer = setTimeout(settle, sidebarSlide !== null ? 200 : 600)
+    const timer = setTimeout(settle, sidebarSlide !== null ? 200 : rightbarSlide !== null ? 320 : 600)
     return () => {
       frame.removeEventListener('transitionend', onTransitionEnd)
       clearTimeout(timer)
     }
-  }, [animating, sidebarSlide])
+  }, [animating, sidebarSlide, rightbarSlide])
   const rightbarMaxRef = useRef(0)
   const rightbarDragContext = useRef({
     viewport: 0,
@@ -390,6 +406,141 @@ export function AppFrame({
   const sidebarDraggingRef = useRef(false)
   const rightbarSidebarBase = useRef(0)
   const rightbarPanelRef = useRef<HTMLElement | null>(null)
+  const rightbarBodiesRef = useRef<{
+    containers: Array<{ el: HTMLElement; prevOverflow: string }>
+    elements: Array<{
+      el: HTMLElement
+      prev: {
+        position: string
+        top: string
+        left: string
+        right: string
+        width: string
+        height: string
+        margin: string
+        contain: string
+      }
+    }>
+  } | null>(null)
+  const unlockRightbarBodies = useCallback(() => {
+    const locked = rightbarBodiesRef.current
+    if (locked === null) return
+    rightbarBodiesRef.current = null
+    for (const { el, prev } of locked.elements) {
+      el.style.position = prev.position
+      el.style.top = prev.top
+      el.style.left = prev.left
+      el.style.right = prev.right
+      el.style.width = prev.width
+      el.style.height = prev.height
+      el.style.margin = prev.margin
+      el.style.contain = prev.contain
+    }
+    for (const { el, prevOverflow } of locked.containers) {
+      el.style.overflow = prevOverflow
+    }
+  }, [])
+  useEffect(() => unlockRightbarBodies, [unlockRightbarBodies])
+  const findActiveRightbarPanel = useCallback((): HTMLElement | null => {
+    const root = rightbarColRef.current
+    if (root === null) return null
+    for (const panel of root.querySelectorAll<HTMLElement>('[data-sidebar-right-panel]')) {
+      if (panel.closest('[hidden]') === null) return panel
+    }
+    return null
+  }, [])
+  const lockRightbarBodies = useCallback((panel: HTMLElement | null) => {
+    unlockRightbarBodies()
+    if (panel === null) return
+    const containers: Array<{ el: HTMLElement; prevOverflow: string }> = []
+    const elements: Array<{
+      el: HTMLElement
+      prev: {
+        position: string
+        top: string
+        left: string
+        right: string
+        width: string
+        height: string
+        margin: string
+        contain: string
+      }
+    }> = []
+    const pin = (
+      el: HTMLElement,
+      box: { top: number; left?: number; right?: number; width: number; height: number; clearMargin?: boolean },
+    ) => {
+      elements.push({
+        el,
+        prev: {
+          position: el.style.position,
+          top: el.style.top,
+          left: el.style.left,
+          right: el.style.right,
+          width: el.style.width,
+          height: el.style.height,
+          margin: el.style.margin,
+          contain: el.style.contain,
+        },
+      })
+      el.style.position = 'absolute'
+      el.style.top = `${box.top}px`
+      if (box.left !== undefined) el.style.left = `${box.left}px`
+      if (box.right !== undefined) el.style.right = `${box.right}px`
+      el.style.width = `${box.width}px`
+      el.style.height = `${box.height}px`
+      if (box.clearMargin) el.style.margin = '0px'
+      el.style.contain = 'strict'
+    }
+    // Pin visible document-preview and file-tree bodies at their pre-drag pixel rect
+    // so tab strips and headers resize live while heavy code/document/tree content
+    // avoids per-pixel layout and PrePaint work until pointer release.
+    for (const container of panel.querySelectorAll<HTMLElement>('[data-textpreview-content], [data-files-content]')) {
+      if (container.closest('[hidden]') !== null) continue
+      const containerRect = container.getBoundingClientRect()
+      if (containerRect.width <= 0 || containerRect.height <= 0) continue
+      if (container.hasAttribute('data-textpreview-content')) {
+        const body = container.querySelector<HTMLElement>(':scope > [data-textpreview-body]')
+        const bodyRect = body !== null && body.closest('[hidden]') === null ? body.getBoundingClientRect() : null
+        const pushNav = container.querySelector<HTMLElement>('[data-files-navigator-mode="push"]')
+        const navRect = pushNav !== null && pushNav.closest('[hidden]') === null ? pushNav.getBoundingClientRect() : null
+        if ((bodyRect === null || bodyRect.width <= 0 || bodyRect.height <= 0)
+          && (navRect === null || navRect.width <= 0 || navRect.height <= 0)) continue
+        containers.push({ el: container, prevOverflow: container.style.overflow })
+        container.style.overflow = 'hidden'
+        if (body !== null && bodyRect !== null && bodyRect.width > 0 && bodyRect.height > 0) {
+          pin(body, {
+            top: bodyRect.top - containerRect.top,
+            left: bodyRect.left - containerRect.left,
+            width: bodyRect.width,
+            height: bodyRect.height,
+          })
+        }
+        if (pushNav !== null && navRect !== null && navRect.width > 0 && navRect.height > 0) {
+          pin(pushNav, {
+            top: navRect.top - containerRect.top,
+            right: containerRect.right - navRect.right,
+            width: navRect.width,
+            height: navRect.height,
+            clearMargin: true,
+          })
+        }
+      } else {
+        const nav = container.querySelector<HTMLElement>('[data-files-navigator]')
+        const navRect = nav !== null && nav.closest('[hidden]') === null ? nav.getBoundingClientRect() : null
+        if (nav === null || navRect === null || navRect.width <= 0 || navRect.height <= 0) continue
+        containers.push({ el: container, prevOverflow: container.style.overflow })
+        container.style.overflow = 'hidden'
+        pin(nav, {
+          top: navRect.top - containerRect.top,
+          left: navRect.left - containerRect.left,
+          width: navRect.width,
+          height: navRect.height,
+        })
+      }
+    }
+    if (containers.length > 0) rightbarBodiesRef.current = { containers, elements }
+  }, [unlockRightbarBodies])
   const scrollDragRef = useRef<{
     scroll: HTMLElement
     body: HTMLElement
@@ -425,7 +576,10 @@ export function AppFrame({
   useEffect(() => unlockScrollBody, [unlockScrollBody])
   const lockScrollBody = useCallback(() => {
     unlockScrollBody()
-    const scroll = frameRef.current?.querySelector<HTMLElement>('[data-conversation-scroll]') ?? null
+    let scroll: HTMLElement | null = null
+    for (const candidate of frameRef.current?.querySelectorAll<HTMLElement>('[data-conversation-scroll]') ?? []) {
+      if (candidate.closest('[hidden]') === null) { scroll = candidate; break }
+    }
     const body = scroll?.parentElement ?? null
     if (scroll === null || body === null) return
     const rect = scroll.getBoundingClientRect()
@@ -467,6 +621,7 @@ export function AppFrame({
   }, [])
   const onDragEnd = useCallback(() => {
     unlockScrollBody()
+    unlockRightbarBodies()
     if (rightbarPanelRef.current !== null) {
       rightbarPanelRef.current.style.setProperty('--dsh-sidebar-right-panel-width', `${rightbarWidth.current}px`)
       rightbarPanelRef.current = null
@@ -478,13 +633,14 @@ export function AppFrame({
       }
     }
     setDragging(false)
-  }, [unlockScrollBody, windowsTitlebar])
+  }, [unlockScrollBody, unlockRightbarBodies, windowsTitlebar])
   const onSidebarStart = useCallback(() => {
     sidebarBase.current = colsRef.current.sidebar
     sidebarDraggingRef.current = true
     lockScrollBody()
+    if (colsRef.current.rightbar > 0) lockRightbarBodies(findActiveRightbarPanel())
     setDragging(true)
-  }, [lockScrollBody])
+  }, [lockScrollBody, lockRightbarBodies, findActiveRightbarPanel])
   const onSidebarDrag = useCallback((dx: number, handle: HTMLDivElement) => {
     const next = clampWidth(sidebarBase.current + dx, SIDEBAR_MIN, SIDEBAR_MAX)
     const delta = next - sidebarBase.current
@@ -516,10 +672,12 @@ export function AppFrame({
   const onRightbarStart = useCallback(() => {
     rightbarBase.current = rightbarWidth.current
     rightbarSidebarBase.current = colsRef.current.sidebar
-    rightbarPanelRef.current = rightbarColRef.current?.querySelector<HTMLElement>('[data-sidebar-right-panel]') ?? null
+    const activePanel = findActiveRightbarPanel()
+    rightbarPanelRef.current = activePanel
     if (rightbarDragContext.current.rightbarTrack) lockScrollBody()
+    lockRightbarBodies(activePanel)
     setDragging(true)
-  }, [lockScrollBody])
+  }, [lockScrollBody, lockRightbarBodies, findActiveRightbarPanel])
   const onRightbarDrag = useCallback((dx: number, handle: HTMLDivElement) => {
     const ctx = rightbarDragContext.current
     const pref = clampWidth(rightbarBase.current - dx, RIGHTBAR_MIN, ctx.viewport * RIGHTBAR_MAX_RATIO)
@@ -612,6 +770,7 @@ export function AppFrame({
       data-dragging={dragging || undefined}
       data-animating={animateTracks || undefined}
       data-sidebar-slide={activeSidebarSlide ?? undefined}
+      data-rightbar-slide={activeRightbarSlide ?? undefined}
     >
       <DocumentTitle
         productTitle={productTitle}
