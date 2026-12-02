@@ -61,19 +61,60 @@ export function ConversationContent(props: ConversationContentProps) {
     const content = scroller.closest<HTMLElement>('[data-conversation-content]')
     /* v8 ignore next -- the scroll body renders only inside the Conversation body. */
     if (content === null) return
+    let composerHeight: number | undefined
+    let viewportHeight: number | undefined
     let width: number | undefined
+    let lastWidthTickAt = 0
+    let rapidWidthCount = 0
+    let widthSettleTimer: ReturnType<typeof setTimeout> | null = null
     seatObserver.current = new ResizeObserver(() => {
-      scroller.style.setProperty('--dsh-composer-height', `${seat.offsetHeight}px`)
-      scroller.style.setProperty(
-        '--dsh-conversation-viewport-height',
-        `${scroller.clientHeight}px`,
-      )
+      // Batch every layout read before mutating inline custom properties so
+      // ResizeObserver callbacks never force synchronous intermediate layouts.
+      const nextComposer = seat.offsetHeight
+      const nextHeight = scroller.clientHeight
+      const nextWidth = scroller.clientWidth
+      if (nextComposer !== composerHeight) {
+        composerHeight = nextComposer
+        scroller.style.setProperty('--dsh-composer-height', `${nextComposer}px`)
+      }
+      if (nextHeight !== viewportHeight) {
+        viewportHeight = nextHeight
+        scroller.style.setProperty(
+          '--dsh-conversation-viewport-height',
+          `${nextHeight}px`,
+        )
+      }
       // The body is an ancestor of the whole transcript: write its property only when the width changes,
       // not on every report of the composer's height.
-      if (scroller.clientWidth === width) return
-      width = scroller.clientWidth
-      content.style.setProperty('--dsh-conversation-viewport-width', `${width}px`)
+      if (nextWidth === width) return
+      const now = performance.now()
+      rapidWidthCount = lastWidthTickAt > 0 && now - lastWidthTickAt <= 160 ? rapidWidthCount + 1 : 0
+      lastWidthTickAt = now
+      const interactiveResize = content.closest('[data-dragging], [data-window-resizing]') !== null
+      // During rapid OS window / sidebar resize bursts without an active end reserve,
+      // defer --dsh-conversation-viewport-width to settle so we don't schedule a
+      // style recalculation on [data-conversation-content] every frame.
+      if ((interactiveResize || rapidWidthCount >= 2) && content.style.getPropertyValue('--dsh-chat-end-reserve') === '') {
+        const finalWidth = nextWidth
+        if (widthSettleTimer !== null) clearTimeout(widthSettleTimer)
+        widthSettleTimer = setTimeout(() => {
+          widthSettleTimer = null
+          rapidWidthCount = 0
+          width = finalWidth
+          content.style.setProperty('--dsh-conversation-viewport-width', `${finalWidth}px`)
+        }, 120)
+        return
+      }
+      if (widthSettleTimer !== null) { clearTimeout(widthSettleTimer); widthSettleTimer = null }
+      width = nextWidth
+      content.style.setProperty('--dsh-conversation-viewport-width', `${nextWidth}px`)
     })
+    const observer = seatObserver.current
+    const originalDisconnect = observer.disconnect.bind(observer)
+    observer.disconnect = () => {
+      if (widthSettleTimer !== null) { clearTimeout(widthSettleTimer); widthSettleTimer = null }
+      originalDisconnect()
+    }
     seatObserver.current.observe(seat)
     // The scrollport's border box: its end inset changes only the content box, and no published length depends on that.
     seatObserver.current.observe(scroller, { box: 'border-box' })

@@ -260,6 +260,7 @@ export function TrajectoryView({
       ),
     ].sort((left, right) => left.seq - right.seq)
     const numbered: TrajectoryRequestNumber[] = []
+    const stepLabels = new Map<number, string>()
     let cumulativeUsage: TrajectoryUsage | undefined
     for (const [index, entry] of orderedRequests.entries()) {
       const usage = requestUsage(entry.request?.usage ?? entry.node?.usage)
@@ -270,6 +271,11 @@ export function TrajectoryView({
         const turn = request?.turn ?? node?.turn
         const step = request?.step ?? node?.step
         if (turn === undefined || step === undefined) continue
+        let group = stepLabels.get(step)
+        if (group === undefined) {
+          group = t('group.step', { step })
+          stepLabels.set(step, group)
+        }
         const provider = request?.providerMetadata?.provider ?? node?.providerMetadata?.provider
         const model = request?.providerMetadata?.model ?? node?.providerMetadata?.model
         const requestConfig = request?.requestConfig ?? node?.requestConfig
@@ -280,7 +286,7 @@ export function TrajectoryView({
           seq: entry.seq,
           turn,
           step,
-          group: t('group.step', { step }),
+          group,
           number: index + 1,
           status: request?.status ?? (node?.interrupted === true ? 'error' : 'complete'),
           ...(startedAt === undefined ? {} : { startedAt }),
@@ -379,7 +385,9 @@ export function TrajectoryView({
   )
   const latestSearchLayouts = useRef(searchLayouts)
   latestSearchLayouts.current = searchLayouts
+  const searchActive = searchQuery.trim() !== ''
   useEffect(() => {
+    if (!searchActive) return
     if (!searchIndexInitialized.current) {
       searchIndexInitialized.current = true
       if (searchIndex.update(searchLayouts)) {
@@ -394,7 +402,7 @@ export function TrajectoryView({
         setSearchIndexRevision(revision => revision + 1)
       }
     }, SEARCH_INDEX_THROTTLE_MS)
-  }, [searchIndex, searchLayouts])
+  }, [searchActive, searchIndex, searchLayouts])
   useEffect(() => () => {
     if (searchIndexTimer.current !== null) clearTimeout(searchIndexTimer.current)
   }, [])
@@ -404,10 +412,14 @@ export function TrajectoryView({
     ),
     [partialSearchTurns],
   )
-  const searchMatchRecordIds = useMemo(
-    () => searchIndex.search(searchQuery),
-    [searchIndex, searchIndexRevision, searchQuery],
-  )
+  const searchMatchRecordIds = useMemo(() => {
+    if (!searchActive) return null
+    if (!searchIndexInitialized.current) {
+      searchIndexInitialized.current = true
+      searchIndex.update(searchLayouts)
+    }
+    return searchIndex.search(searchQuery)
+  }, [searchActive, searchIndex, searchIndexRevision, searchLayouts, searchQuery])
   const searchMatchIndexes = useMemo(() => {
     if (searchMatchRecordIds === null) return null
     const indexes = new Set<number>()

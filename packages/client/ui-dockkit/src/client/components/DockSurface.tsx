@@ -206,14 +206,56 @@ function Surface({
     // A layout change can replace a selected tab's pane and strip. Measure its
     // initial fit before paint; parent width changes need only the resize delivery.
     remeasure()
-    const observer = new ResizeObserver(remeasure)
+    let lastTickAt = 0
+    let rapidCount = 0
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let deferred = false
+    const flush = (): void => {
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      if (!deferred) return
+      deferred = false
+      rapidCount = 0
+      remeasure()
+    }
+    const onResize = (): void => {
+      // Skip synchronous getBoundingClientRect() layout reads when the dock
+      // surface is inside a collapsed/hidden container (e.g. closed rightbar).
+      if (root.closest('[data-rightbar-collapsed], [hidden]') !== null) return
+      const now = performance.now()
+      rapidCount = lastTickAt > 0 && now - lastTickAt <= 160 ? rapidCount + 1 : 0
+      lastTickAt = now
+      const interactiveResize = root.closest('[data-dragging], [data-window-resizing]') !== null
+      // During active sash drags or continuous OS window resize bursts, defer fit
+      // checks until settle so measurePaneFits never forces a synchronous UpdateLayoutTree
+      // in the middle of pointer motion or another ResizeObserver's style mutations.
+      if (interactiveResize || rapidCount >= 2) {
+        deferred = true
+        if (settleTimer !== null) clearTimeout(settleTimer)
+        settleTimer = setTimeout(flush, interactiveResize ? 60 : 120)
+        return
+      }
+      deferred = false
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      remeasure()
+    }
+    const onPointerRelease = (): void => {
+      if (deferred) requestAnimationFrame(flush)
+    }
+    const observer = new ResizeObserver(onResize)
     observer.observe(root)
+    window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+    window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
     // A divider can resize a pane without resizing the surface. At fixed pane
     // width, changing the strip controls takes space from its chips or its fill.
     for (const box of root.querySelectorAll('[data-dockkit-pane], [data-dockkit-strip], [data-dockkit-strip-tabs], [data-dockkit-strip-fill]')) {
       observer.observe(box, { box: 'border-box' })
     }
-    return () => { observer.disconnect() }
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('pointerup', onPointerRelease, true)
+      window.removeEventListener('pointercancel', onPointerRelease, true)
+      if (settleTimer !== null) clearTimeout(settleTimer)
+    }
   }, [remeasure, state, canSplit])
   useEffect(() => { onRoom?.(fits) }, [fits, onRoom])
 

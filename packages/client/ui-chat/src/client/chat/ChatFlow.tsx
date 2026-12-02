@@ -1,13 +1,27 @@
 /** Ordered Chat rows, local echoes, and running status share the flow slot's parent. */
-import { memo, type ReactElement } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { RenderEntry } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { ChatFlowSlotProps } from '../contract/slots.ts'
+import type { ChatNode } from '../contract/chat-nodes.ts'
+import type { ChatNodeStore } from '../contract/snapshot.ts'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
 import { ChatGroupSeat } from './ChatGroupSeat.tsx'
 import { PendingSteeringBubble, PendingSubmissionBubble } from './MessageItem.tsx'
 import { chatRenderKey } from './render-entry.ts'
 import { RunningStatus } from './RunningStatus.tsx'
+import { ChatFlowViewportContext } from './use-chat-flow-window.ts'
+import css from './ChatView.module.css'
+
+/** Virtualize top-level historical entries once a transcript exceeds this many rows. */
+const VIRTUAL_FLOW_THRESHOLD = 24
+/** Keep the latest rows mounted directly so streaming, folds, and tail CSS rules stay exact. */
+const TAIL_PIN_COUNT = 4
+/** Overscan rows above and below the scrollport (~1.5 viewports of smooth buffer). */
+const VIRTUAL_FLOW_OVERSCAN = 6
+const INITIAL_VIRTUAL_RECT = { width: 760, height: 700 } as const
 
 /** A local submission echo, or a Host-pending steering item without a local submission. */
 type PendingInput = ChatFlowSlotProps['pendingInputs'][number]
@@ -22,6 +36,39 @@ function isTranscriptEcho(item: PendingInput): boolean {
   return isLocalSubmission(item) && item.placement === 'transcript'
 }
 
+function estimateEntryHeight(entry: RenderEntry, nodeStore: ChatNodeStore): number {
+  if (entry.kind === 'group') return 32
+  const node = nodeStore.get(entry.key) as ChatNode | undefined
+  if (node === undefined) return 48
+  switch (node.kind) {
+    case 'turn-process':
+      return 28
+    case 'turn-tail':
+      return 44
+    case 'user':
+    case 'steering':
+      return 76
+    case 'assistant-step':
+      return 180
+    default:
+      return 48
+  }
+}
+
+function entryAnchorKey(entry: RenderEntry): string {
+  if (entry.kind === 'group') return `group:${entry.key}`
+  return entry.groupPart === undefined || entry.groupPart === 'response'
+    ? entry.key
+    : JSON.stringify([entry.key, entry.groupPart])
+}
+
+function entryTurn(entry: RenderEntry, nodeStore: ChatNodeStore): number | undefined {
+  if (entry.kind !== 'node') return undefined
+  const node = nodeStore.get(entry.key) as ChatNode | undefined
+  const location = node?.location
+  return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.turn : undefined
+}
+
 /** Render the flow without adding a DOM parent or changing keyed row positions. */
 export const ChatFlow = memo(function ChatFlow({
   entries, pendingInputs, lastInputTurn, deferCollapse,
@@ -29,6 +76,7 @@ export const ChatFlow = memo(function ChatFlow({
   useStore, actions, renderSlot, renderFactorySlot, t, useGroupAction, useGroupHeaderAction,
   cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage,
 }: ChatFlowSlotProps) {
+  const viewportCtx = useContext(ChatFlowViewportContext)
   const nodeStore = useChat(snapshot => snapshot.nodes)
   const running = useSession(snapshot => snapshot.running)
   const disconnected = useConnectionState(state => state === 'disconnected' || state === 'connecting')
@@ -44,23 +92,160 @@ export const ChatFlow = memo(function ChatFlow({
     return (location?.kind === 'turn' || location?.kind === 'step') && location.turn.status === 'open'
   })
   const holding = !running && latestTurnOpen
-  const seatProps = {
+
+  const virtualizableCount = Math.max(0, entries.length - TAIL_PIN_COUNT)
+  const virtualize = viewportCtx !== null
+    && viewportCtx.enabled
+    && virtualizableCount > VIRTUAL_FLOW_THRESHOLD
+
+  const entriesRef = useRef(entries)
+  entriesRef.current = entries
+  const nodeStoreRef = useRef(nodeStore)
+  nodeStoreRef.current = nodeStore
+
+  const [scrollMargin, setScrollMargin] = useState(0)
+  useLayoutEffect(() => {
+    if (!virtualize) return
+    const scroller = viewportCtx.getScrollElement()
+    const column = viewportCtx.getColumnElement()
+    if (scroller === null || column === null) return
+    const older = column.querySelector<HTMLElement>('[data-chat-history]')
+    const padTop = Number.parseFloat(getComputedStyle(column).paddingTop) || 0
+    const nextMargin = Math.max(0, Math.round(padTop + (older?.offsetHeight ?? 0)))
+    setScrollMargin(current => current === nextMargin ? current : nextMargin)
+  }, [virtualize, viewportCtx, entries.length])
+
+  const getScrollElement = useCallback(
+    () => viewportCtx?.getScrollElement() ?? null,
+    [viewportCtx],
+  )
+  const getItemKey = useCallback((index: number) => {
+    const entry = entriesRef.current[index]
+    return entry === undefined ? index : chatRenderKey(entry)
+  }, [])
+  const estimateSize = useCallback((index: number) => {
+    const entry = entriesRef.current[index]
+    if (entry === undefined) return 64
+    return estimateEntryHeight(entry, nodeStoreRef.current)
+  }, [])
+  const virtualizer = useVirtualizer<HTMLElement, HTMLElement>({
+    count: virtualize ? virtualizableCount : 0,
+    enabled: virtualize,
+    getScrollElement,
+    getItemKey,
+    estimateSize,
+    observeElementRect: (instance, cb) => observeElementRect(instance, (rect) => {
+      if (rect.height > 0) cb(rect)
+    }),
+    overscan: VIRTUAL_FLOW_OVERSCAN,
+    scrollMargin,
+    gap: 4,
+    initialRect: INITIAL_VIRTUAL_RECT,
+  })
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+    item.start < (instance.scrollOffset ?? 0)
+
+  const measureElement = virtualizer.measureElement
+
+  // Register virtual jump bridge so TurnNavigator and scroll restoration can reach off-screen rows.
+  const virtualizerRef = useRef(virtualizer)
+  virtualizerRef.current = virtualizer
+  useEffect(() => {
+    if (!virtualize) {
+      viewportCtx?.setVirtualBridge(null)
+      return
+    }
+    const bridge = {
+      scrollToAnchor: (anchorKey: string, mode: 'any' | 'node' = 'any'): boolean => {
+        const list = entriesRef.current
+        const limit = Math.max(0, list.length - TAIL_PIN_COUNT)
+        let match = -1
+        for (let i = 0; i < limit; i++) {
+          const entry = list[i]
+          if (entry === undefined) continue
+          if (mode === 'node') {
+            if (entry.kind === 'node' && entry.key === anchorKey) { match = i; break }
+          } else if (entryAnchorKey(entry) === anchorKey || (entry.kind === 'node' && entry.key === anchorKey)) {
+            match = i
+            break
+          }
+        }
+        if (match < 0) return false
+        virtualizerRef.current.scrollToIndex(match, { align: 'start' })
+        return true
+      },
+      scrollToTurn: (turn: number, atOrAfter = false): boolean => {
+        const list = entriesRef.current
+        const limit = Math.max(0, list.length - TAIL_PIN_COUNT)
+        let match = -1
+        for (let i = 0; i < limit; i++) {
+          const entry = list[i]
+          if (entry === undefined) continue
+          const t = entryTurn(entry, nodeStoreRef.current)
+          if (t === undefined) continue
+          if (atOrAfter ? t >= turn : t === turn) { match = i; break }
+        }
+        if (match < 0) return false
+        virtualizerRef.current.scrollToIndex(match, { align: 'start' })
+        return true
+      },
+    }
+    viewportCtx.setVirtualBridge(bridge)
+    return () => { viewportCtx.setVirtualBridge(null) }
+  }, [virtualize, viewportCtx])
+
+  const seatProps = useMemo(() => ({
     nodeStore, useChatNode, useChatNodeBottom, useChatNodeProcess, usePresentation,
     useStore, actions, renderSlot, t, useGroupAction, deferCollapse,
     cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage,
-  }
-  const rows = entries.map((entry) => {
+  }), [
+    nodeStore, useChatNode, useChatNodeBottom, useChatNodeProcess, usePresentation,
+    useStore, actions, renderSlot, t, useGroupAction, deferCollapse,
+    cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage,
+  ])
+
+  const renderEntry = (entry: RenderEntry, virtualIndex?: number): ReactElement => {
+    const vProps = virtualIndex === undefined ? {} : { virtualIndex, measureElement }
     switch (entry.kind) {
       case 'node':
-        return <ChatNodeSeat {...seatProps} key={chatRenderKey(entry)} nodeKey={entry.key}
+        return <ChatNodeSeat {...seatProps} {...vProps} {...virtualIndex === undefined ? {} : { suppressCv: true }}
+          key={chatRenderKey(entry)} nodeKey={entry.key}
           {...entry.groupPart === undefined ? {} : { groupPart: entry.groupPart }} />
       case 'group':
-        return <ChatGroupSeat {...seatProps} key={chatRenderKey(entry)} groupKey={entry.key}
+        return <ChatGroupSeat {...seatProps} {...vProps} key={chatRenderKey(entry)} groupKey={entry.key}
           useChatGroup={useChatGroup} useGroupHeaderAction={useGroupHeaderAction} />
       default:
         return assertNever(entry)
     }
-  })
+  }
+
+  let rows: ReactElement[]
+  if (virtualize) {
+    const virtualItems = virtualizer.getVirtualItems()
+    const totalSize = virtualizer.getTotalSize()
+    const first = virtualItems[0]
+    const last = virtualItems.at(-1)
+    const topPad = first === undefined ? 0 : Math.max(0, first.start - scrollMargin)
+    const bottomPad = last === undefined ? totalSize : Math.max(0, totalSize - (last.end - scrollMargin))
+    rows = []
+    if (topPad > 0) {
+      rows.push(<div key="__vtop" className={css.virtualSpacer} data-virtual-spacer="top" style={{ height: topPad }} aria-hidden="true" />)
+    }
+    for (const item of virtualItems) {
+      const entry = entries[item.index]
+      if (entry !== undefined) rows.push(renderEntry(entry, item.index))
+    }
+    if (bottomPad > 0) {
+      rows.push(<div key="__vbot" className={css.virtualSpacer} data-virtual-spacer="bottom" style={{ height: bottomPad }} aria-hidden="true" />)
+    }
+    for (let i = virtualizableCount; i < entries.length; i++) {
+      const entry = entries[i]
+      if (entry !== undefined) rows.push(renderEntry(entry))
+    }
+  } else {
+    rows = entries.map(entry => renderEntry(entry))
+  }
+
   // Transcript echoes open the running Turn and precede the status; steering
   // and Inbox echoes follow it, so the status stays on the running Turn's tail.
   // The first transcript echo opens the next Turn, whose first claim takes the

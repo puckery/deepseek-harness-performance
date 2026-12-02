@@ -4,6 +4,7 @@ import type { ChatScrollPosition } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { createFlowMotion, type InputFoldBox, type InputFoldDriver } from './flow-motion.ts'
 import { scrollMetrics, ScrollFollow, type ViewportMetrics } from './use-scroll-follow.ts'
+import type { VirtualFlowBridge } from './use-chat-flow-window.ts'
 export type { ViewportMetrics } from './use-scroll-follow.ts'
 
 /** Scroll geometry attributed against the last acknowledged position. */
@@ -37,6 +38,8 @@ interface ViewportElements {
   readonly composer: HTMLElement | null
   /** Room below closing rows, retained until scrolling or content growth makes it unnecessary. */
   readonly spacer: HTMLElement | null
+  /** Single-element hit-shield toggled during wheel scrolling to suppress transcript hover churn. */
+  readonly shield: HTMLElement | null
 }
 
 /** Reading policy that fold batches consult and report tail landings to. */
@@ -94,6 +97,14 @@ export class ChatViewport {
   private closingFrame: number | null = null
   /** Content height without fold room at the latest size observation: the content that frame painted. */
   private settledContent = 0
+  /** Idle timer clearing the transient active-scroll marker on the outer scroller. */
+  private scrollingTimer: ReturnType<typeof setTimeout> | null = null
+  /** Debounce timer coalescing non-tail ResizeObserver callbacks during active drags/resizes. */
+  private resizeSettleTimer: ReturnType<typeof setTimeout> | null = null
+  /** Optional bridge to a top-level virtualized ChatFlow for off-screen Turn/anchor jumps. */
+  private virtualBridge: VirtualFlowBridge | null = null
+  /** Pending post-jump alignment frame waiting for a virtualized row to mount. */
+  private virtualAlignFrame: number | null = null
   /** The pending or running fold batch lands at the tail. */
   private tailRequested = false
   /** The tail request came from the reader's own input rather than from a content change. */
@@ -113,13 +124,14 @@ export class ChatViewport {
    * Bind to the containing scrollport and observe content and viewport sizes.
    * @param list - Chat root inside an optional shared conversation scrollport.
    * @param column - ordered outer Node/Group boxes; its size changes invalidate cached landings.
+   * @param shield - optional scroll-shield element toggled during rapid scrolling.
    */
-  attach(list: HTMLElement, column: HTMLElement): void {
+  attach(list: HTMLElement, column: HTMLElement, shield: HTMLElement | null = null): void {
     this.detach()
     const scroller = list.closest<HTMLElement>('[data-conversation-scroll]') ?? list
     const composer = scroller.querySelector<HTMLElement>('[data-composer-seat]')
     const spacer = list.querySelector<HTMLElement>('[data-chat-turn-spacer]')
-    const elements = { list, column, scroller, composer, spacer }
+    const elements = { list, column, scroller, composer, spacer, shield }
     this.elements = elements
     if (spacer !== null) spacer.style.height = ''
     scroller.addEventListener('scroll', this.onHistoryScroll, { passive: true, capture: true })
@@ -130,10 +142,37 @@ export class ChatViewport {
     }
     scroller.addEventListener('scroll', this.onScroll, { passive: true })
     scroller.addEventListener('scrollend', this.onScrollEnd, { passive: true, capture: true })
+    scroller.addEventListener('pointermove', this.onScrollingPointerMove, { passive: true })
     for (const type of READING_INTENTS) scroller.addEventListener(type, this.onIntent, { passive: true, capture: true })
     if (typeof ResizeObserver !== 'undefined') {
       this.observer = new ResizeObserver((entries) => {
         if (this.elements !== elements) return
+        // During active sash drags or OS window resizes when the reader is not pinned
+        // to the tail (and no closing/paging compensation is active), defer the full
+        // scrollHeight + active-turn probe to settle so every drag frame stays free
+        // of synchronous layout reads.
+        const interactiveResize = this.closing === null
+          && !this.preserving
+          && this.reader?.follow.active !== true
+          && elements.scroller.closest('[data-dragging], [data-width-dragging], [data-window-resizing]') !== null
+        if (interactiveResize) {
+          if (this.resizeSettleTimer !== null) clearTimeout(this.resizeSettleTimer)
+          this.resizeSettleTimer = setTimeout(() => {
+            this.resizeSettleTimer = null
+            if (this.elements !== elements) return
+            this.historyHeight = elements.scroller.clientHeight
+            this.settledContent = elements.scroller.scrollHeight - this.spacerHeight()
+            this.reclaimBelow()
+            this.invalidate()
+            this.pruneHistoryScrolling()
+            this.events?.resize()
+          }, 120)
+          return
+        }
+        if (this.resizeSettleTimer !== null) {
+          clearTimeout(this.resizeSettleTimer)
+          this.resizeSettleTimer = null
+        }
         // Read while layout is still clean, before this callback writes room or scroll positions. Those writes
         // leave the content height unchanged, so it is also the content this frame paints.
         if (entries.some(entry => entry.target === elements.scroller)) this.historyHeight = elements.scroller.clientHeight
@@ -168,8 +207,18 @@ export class ChatViewport {
     this.historyScrolling.clear()
     this.historyPointer = false
     this.historyTouch = false
+    this.clearScrolling()
+    if (this.resizeSettleTimer !== null) {
+      clearTimeout(this.resizeSettleTimer)
+      this.resizeSettleTimer = null
+    }
+    if (this.virtualAlignFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.virtualAlignFrame)
+      this.virtualAlignFrame = null
+    }
     this.elements?.scroller.removeEventListener('scroll', this.onScroll)
     this.elements?.scroller.removeEventListener('scrollend', this.onScrollEnd, true)
+    this.elements?.scroller.removeEventListener('pointermove', this.onScrollingPointerMove)
     for (const type of READING_INTENTS) this.elements?.scroller.removeEventListener(type, this.onIntent, true)
     this.observer?.disconnect()
     this.observer = null
@@ -688,7 +737,8 @@ export class ChatViewport {
     const viewport = scroller.getBoundingClientRect()
     const bottom = composer?.getBoundingClientRect().top ?? viewport.bottom
     let anchor: HTMLElement | null = null
-    if (typeof document.elementsFromPoint === 'function' && bottom > viewport.top) {
+    if (typeof document.elementsFromPoint === 'function' && bottom > viewport.top
+      && elements.shield?.hasAttribute('data-active') !== true) {
       const content = list.getBoundingClientRect()
       const left = Math.max(viewport.left, content.left)
       const right = Math.min(viewport.right, content.right)
@@ -758,6 +808,23 @@ export class ChatViewport {
     return reading
   }
 
+  /** Register or clear the bridge used to jump into off-screen virtualized ChatFlow rows. */
+  readonly setVirtualBridge = (bridge: VirtualFlowBridge | null): void => {
+    this.virtualBridge = bridge
+  }
+
+  private scheduleVirtualAlign(refine: () => void): void {
+    if (this.virtualAlignFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.virtualAlignFrame)
+      this.virtualAlignFrame = null
+    }
+    if (typeof requestAnimationFrame !== 'function') return
+    this.virtualAlignFrame = requestAnimationFrame(() => {
+      this.virtualAlignFrame = null
+      refine()
+    })
+  }
+
   /**
    * Align a known loaded turn and return its actual clamped position.
    * A split Node anchor selects its first visible part.
@@ -768,7 +835,17 @@ export class ChatViewport {
     const item = this.turns.find(candidate => candidate.turn === turn)
     if (item === undefined) return null
     const row = this.anchor(item.anchorKey, 'node')
-    return row === null ? null : this.align(row, 24, turn)
+    if (row !== null) return this.align(row, 24, turn)
+    if (this.virtualBridge?.scrollToAnchor(item.anchorKey, 'node') === true
+      || this.virtualBridge?.scrollToTurn(turn, false) === true) {
+      const metrics = this.metrics()
+      this.scheduleVirtualAlign(() => {
+        const mounted = this.anchor(item.anchorKey, 'node')
+        if (mounted !== null) this.align(mounted, 24, turn)
+      })
+      return metrics === null ? null : { metrics, position: null, turn }
+    }
+    return null
   }
 
   /**
@@ -782,6 +859,20 @@ export class ChatViewport {
       const candidate = Number(row.dataset.chatTurn)
       if (Number.isSafeInteger(candidate) && candidate >= turn) return this.align(row, 24, candidate)
     }
+    if (this.virtualBridge?.scrollToTurn(turn, true) === true) {
+      const metrics = this.metrics()
+      this.scheduleVirtualAlign(() => {
+        if (this.elements === null) return
+        for (const row of this.elements.list.querySelectorAll<HTMLElement>('[data-chat-turn]:not([hidden]):not([hidden] *)')) {
+          const candidate = Number(row.dataset.chatTurn)
+          if (Number.isSafeInteger(candidate) && candidate >= turn) {
+            this.align(row, 24, candidate)
+            return
+          }
+        }
+      })
+      return metrics === null ? null : { metrics, position: null, turn }
+    }
     return null
   }
 
@@ -793,6 +884,14 @@ export class ChatViewport {
   restore(position: ChatScrollPosition): ViewportLanding | null {
     const row = this.anchor(position.anchorKey)
     if (row !== null) return this.align(row, position.anchorTop, null)
+    if (this.virtualBridge?.scrollToAnchor(position.anchorKey) === true) {
+      const metrics = this.metrics()
+      this.scheduleVirtualAlign(() => {
+        const mounted = this.anchor(position.anchorKey)
+        if (mounted !== null) this.align(mounted, position.anchorTop, null)
+      })
+      if (metrics !== null) return { metrics, position, turn: null }
+    }
     const metrics = this.metrics()
     return metrics === null ? null : this.write(position.scrollTop, metrics, null)
   }
@@ -1061,7 +1160,32 @@ export class ChatViewport {
     }
   }
 
+  private markScrolling(): void {
+    const shield = this.elements?.shield
+    if (shield == null) return
+    if (!shield.hasAttribute('data-active')) shield.setAttribute('data-active', '')
+    if (this.scrollingTimer !== null) clearTimeout(this.scrollingTimer)
+    this.scrollingTimer = setTimeout(() => {
+      this.scrollingTimer = null
+      this.elements?.shield?.removeAttribute('data-active')
+    }, 120)
+  }
+
+  private clearScrolling(): void {
+    if (this.scrollingTimer !== null) {
+      clearTimeout(this.scrollingTimer)
+      this.scrollingTimer = null
+    }
+    this.elements?.shield?.removeAttribute('data-active')
+  }
+
+  private readonly onScrollingPointerMove = (event: PointerEvent): void => {
+    if (this.scrollingTimer === null) return
+    if (Math.abs(event.movementX) + Math.abs(event.movementY) > 2) this.clearScrolling()
+  }
+
   private readonly onHistoryPointerDown = (): void => {
+    this.clearScrolling()
     this.historyPointer = true
     this.events?.history?.()
   }
@@ -1086,13 +1210,17 @@ export class ChatViewport {
       return
     }
     const scroll = this.readScroll()
-    if (scroll !== null) this.events?.scroll(scroll)
+    if (scroll !== null) {
+      if (scroll.movedByReader) this.markScrolling()
+      this.events?.scroll(scroll)
+    }
   }
 
   private readonly onScrollEnd = (event: Event): void => {
     if (event.target !== null) this.historyScrolling.delete(event.target)
     this.events?.history?.()
     if (event.target === this.elements?.scroller) {
+      this.clearScrolling()
       this.events?.scrollEnd(true)
       this.reclaimBelow()
     } else if ((event.target as Element).hasAttribute('data-step-process-body')) this.events?.scrollEnd(false)
@@ -1118,14 +1246,16 @@ export function useChatViewport(): {
   viewport: ChatViewport
   listRef: RefObject<HTMLDivElement | null>
   columnRef: RefObject<HTMLDivElement | null>
+  shieldRef: RefObject<HTMLDivElement | null>
 } {
   const listRef = useRef<HTMLDivElement | null>(null)
   const columnRef = useRef<HTMLDivElement | null>(null)
+  const shieldRef = useRef<HTMLDivElement | null>(null)
   const [viewport] = useState(() => new ChatViewport())
   useLayoutEffect(() => {
     if (listRef.current === null || columnRef.current === null) return
-    viewport.attach(listRef.current, columnRef.current)
+    viewport.attach(listRef.current, columnRef.current, shieldRef.current)
     return () => { viewport.detach() }
   }, [viewport])
-  return { viewport, listRef, columnRef }
+  return { viewport, listRef, columnRef, shieldRef }
 }

@@ -21,8 +21,12 @@ export function PathLabel({ path, className, ...attributes }: {
     // Both spans mount unconditionally before this layout effect runs.
     const outer = boxRef.current as HTMLSpanElement
     const inner = textRef.current as HTMLSpanElement
+    let lastClipped: boolean | undefined
     const apply = (): void => {
-      outer.toggleAttribute('data-path-clipped', inner.offsetWidth > outer.clientWidth)
+      const clipped = inner.offsetWidth > outer.clientWidth
+      if (clipped === lastClipped) return
+      lastClipped = clipped
+      outer.toggleAttribute('data-path-clipped', clipped)
     }
     apply()
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(apply)

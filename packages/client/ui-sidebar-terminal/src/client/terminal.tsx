@@ -92,6 +92,7 @@ function TerminalScreen({ state, model, visible, label, theme }: {
   const fit = useRef<FitAddon>(undefined)
   const colors = useRef<TerminalTheme>(undefined)
   const lastRevision = useRef(0)
+  const lastFitted = useRef<{ cols: number; rows: number } | null>(null)
   const fontFamily = terminalFontFamily(theme.fontFamilies.terminal)
   const fontSize = theme.fontSizes.terminal
   const current = useRef({ state, visible, fontFamily, fontSize })
@@ -119,13 +120,30 @@ function TerminalScreen({ state, model, visible, label, theme }: {
     const input = xterm.onData((data) => {
       model.write(data, performance.now() - gestureAt < TYPED_INPUT_WINDOW_MS && !FOCUS_REPORTS.has(data))
     })
-    const measure = (): void => {
+    const runFit = (): void => {
       if (!current.current.visible || !current.current.state.writable || node.clientWidth === 0 || node.clientHeight === 0) return
-      fitScreen(xterm, addon, current.current.state, model)
+      fitScreen(xterm, addon, current.current.state, model, lastFitted)
+    }
+    let resizeFrame: number | null = null
+    const measure = (): void => {
+      // During active sidebar/window-handle dragging, coalesce terminal grid refits to one per animation frame.
+      if (node.closest('[data-dragging]') !== null && typeof requestAnimationFrame === 'function') {
+        resizeFrame ??= requestAnimationFrame(() => {
+          resizeFrame = null
+          runFit()
+        })
+        return
+      }
+      if (resizeFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(resizeFrame)
+        resizeFrame = null
+      }
+      runFit()
     }
     const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => {
+      if (resizeFrame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeFrame)
       observer.disconnect()
       for (const type of INPUT_GESTURES) node.removeEventListener(type, gesture, { capture: true })
       input.dispose()
@@ -134,6 +152,7 @@ function TerminalScreen({ state, model, visible, label, theme }: {
       xterm.dispose()
       terminal.current = undefined
       fit.current = undefined
+      lastFitted.current = null
     }
   }, [model])
 
@@ -150,7 +169,8 @@ function TerminalScreen({ state, model, visible, label, theme }: {
     xterm.options.fontSize = fontSize
     const { state: live, visible: shown } = current.current
     if (shown && live.writable && element.current!.clientWidth && element.current!.clientHeight) {
-      fitScreen(xterm, fit.current!, live, model)
+      lastFitted.current = null
+      fitScreen(xterm, fit.current!, live, model, lastFitted)
     }
   }, [fontFamily, fontSize, model])
 
@@ -160,6 +180,7 @@ function TerminalScreen({ state, model, visible, label, theme }: {
     if (render === undefined || render.revision <= lastRevision.current) return
     lastRevision.current = render.revision
     if (render.frame.type === 'snapshot') {
+      lastFitted.current = null
       xterm.reset()
       xterm.resize(render.frame.info.cols, render.frame.info.rows)
     }
@@ -170,8 +191,11 @@ function TerminalScreen({ state, model, visible, label, theme }: {
     const xterm = terminal.current!
     xterm.options.disableStdin = !state.writable
     if (visible && state.writable && element.current?.clientWidth && element.current.clientHeight) {
-      fitScreen(xterm, fit.current!, state, model)
-    } else if (state.info !== undefined && !state.writable) xterm.resize(state.info.cols, state.info.rows)
+      fitScreen(xterm, fit.current!, state, model, lastFitted)
+    } else {
+      lastFitted.current = null
+      if (state.info !== undefined && !state.writable) xterm.resize(state.info.cols, state.info.rows)
+    }
   }, [visible, state.writable, state.info?.cols, state.info?.rows, model])
   useEffect(() => {
     terminal.current!.textarea?.setAttribute('aria-label', label)
@@ -188,13 +212,21 @@ function terminalFontFamily(list: string): string {
   return list === '' ? TERMINAL_FONT_STACK : `${list}, ${TERMINAL_FONT_STACK}`
 }
 
-function fitScreen(xterm: Terminal, fit: FitAddon, state: TerminalViewState, model: TerminalView): void {
+function fitScreen(
+  xterm: Terminal,
+  fit: FitAddon,
+  state: TerminalViewState,
+  model: TerminalView,
+  lastFitted: { current: { cols: number; rows: number } | null },
+): void {
   const dimensions = fit.proposeDimensions()
   const environment = state.environment
   if (dimensions === undefined || environment === undefined) return
   const cols = Math.min(dimensions.cols, environment.maxCols)
   const rows = Math.min(dimensions.rows, environment.maxRows)
   if (cols < 2 || rows < 1) return
+  if (lastFitted.current?.cols === cols && lastFitted.current.rows === rows) return
+  lastFitted.current = { cols, rows }
   xterm.resize(cols, rows)
   model.resize(cols, rows)
 }

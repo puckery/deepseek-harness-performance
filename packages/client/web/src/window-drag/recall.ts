@@ -82,7 +82,13 @@ export function installWindowDragRecall(options: WindowDragRecallOptions): () =>
     // measurement below reads it: one style pass between the two writes is what makes
     // Electron observe a computed app-region value that changed back. Reordering these
     // two statements silently drops the pulse.
-    doc.body.removeAttribute(RECALL_MARK)
+    if (doc.body.hasAttribute(RECALL_MARK)) doc.body.removeAttribute(RECALL_MARK)
+    // While a resize handle holds pointer capture, native window dragging is impossible;
+    // avoid per-frame body-level app-region invalidation and forced layout until drag ends.
+    if (doc.querySelector('[data-dragging], [data-width-dragging]') !== null) {
+      grace = 0
+      return
+    }
     const rows = Array.from(doc.querySelectorAll(ROW_SELECTOR))
     watchBoxes(rows)
     const next = new Map(rows.map(row => [row, readBox(row)] as const))
@@ -206,7 +212,11 @@ function touchesRows(record: MutationRecord, rows: Iterable<Element>): boolean {
     for (const row of rows) if (target.contains(row)) return true
     return false
   }
-  return target.closest(ROW_SELECTOR) !== null || target.querySelector(ROW_SELECTOR) !== null
+  if (record.attributeName === DRAG_MARK) return true
+  for (const row of rows) {
+    if (row === target || row.contains(target) || target.contains(row)) return true
+  }
+  return target.closest(ROW_SELECTOR) !== null
 }
 
 /** Schedule one frame through the browser's animation frame queue. */

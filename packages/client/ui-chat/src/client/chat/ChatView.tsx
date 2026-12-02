@@ -1,7 +1,7 @@
 // An enclosing `[data-conversation-scroll]` owns scrolling when present;
 // otherwise this view owns it. Each row subscribes to one stable node key.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   NodeKey, RenderEntry,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -20,6 +20,7 @@ import { ChatAside } from './ChatAside.tsx'
 import { mergeTurnRailItems } from './turn-rail-items.ts'
 import { useTextInteraction } from './text-interaction.ts'
 import { useChatScroll } from './use-chat-scroll.ts'
+import { ChatFlowViewportContext, type ChatFlowViewportContextValue } from './use-chat-flow-window.ts'
 import { fileMediaUrl, resolveWorkspacePath, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import css from './ChatView.module.css'
@@ -231,9 +232,50 @@ export function ChatView({
   const interactionIds = useInteractionIds(ids => ids)
   const textInteraction = useTextInteraction(scroll.columnRef, interactionSurfaceRef, dispatchInteraction, interactionIds)
   const flowContext = useMemo<ChatFlowHookContext>(() => ({ motion: scroll.motion }), [scroll.motion])
+  const [openedGroups] = useState(() => new Set<string>())
+  const [scrollerReady, setScrollerReady] = useState(false)
+  const getScrollElement = useCallback((): HTMLElement | null => {
+    const list = scroll.listRef.current
+    return list?.closest<HTMLElement>('[data-conversation-scroll]') ?? list
+  }, [scroll.listRef])
+  const getColumnElement = useCallback((): HTMLElement | null => scroll.columnRef.current, [scroll.columnRef])
+  useLayoutEffect(() => {
+    const scroller = getScrollElement()
+    setScrollerReady(scroller !== null && scroller.clientHeight > 0)
+  }, [getScrollElement, openState, entries.length])
+  const flowViewport = useMemo<ChatFlowViewportContextValue>(() => ({
+    getScrollElement,
+    getColumnElement,
+    setVirtualBridge: scroll.setVirtualBridge,
+    enabled: openState === 'open' && scrollerReady,
+    openedGroups,
+  }), [getScrollElement, getColumnElement, scroll.setVirtualBridge, openState, scrollerReady, openedGroups])
+
+  const chatAside = useMemo(() => <ChatAside renderSlot={renderSlot} />, [renderSlot])
+  const chatFlow = useMemo(() => (
+    <ChatFlowViewportContext.Provider value={flowViewport}>
+      <MarkdownDelegateProvider
+        getTriggerProps={getMarkdownTriggerProps}
+        openFile={requestOpenFile}
+        openExternalLink={openExternalLink}
+        fileImages={fileImages}
+        renderCode={renderCode}
+      >
+        {renderSlot('conversation.chat.flow', {
+          entries, pendingInputs, lastInputTurn, deferCollapse,
+          cwd, openFile: requestOpenFile, inspectCall, inspectRequest, forkAt, loadImage,
+        }, { hookContext: flowContext })}
+      </MarkdownDelegateProvider>
+    </ChatFlowViewportContext.Provider>
+  ), [
+    flowViewport, getMarkdownTriggerProps, requestOpenFile, openExternalLink, fileImages, renderCode,
+    renderSlot, entries, pendingInputs, lastInputTurn, deferCollapse,
+    cwd, inspectCall, inspectRequest, forkAt, loadImage, flowContext,
+  ])
 
   return (
     <div className={css.frame}>
+      <div ref={scroll.shieldRef} className={css.scrollShield} aria-hidden="true" />
       {scroll.initialized && (
         <TurnNavigator
           items={railItems}
@@ -243,9 +285,10 @@ export function ChatView({
           t={t}
         />
       )}
-      <ChatAside renderSlot={renderSlot} />
-      <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}
-        data-conversation-overscroll="none" data-conversation-scroll-anchor={scroll.followingTail ? 'none' : undefined}>
+      {chatAside}
+      <span hidden data-conversation-overscroll="none"
+        data-conversation-scroll-anchor={scroll.followingTail ? 'none' : undefined} />
+      <div className={css.root} data-chat-following-tail={scroll.followingTail ? '' : undefined}>
         <div ref={scroll.listRef} className={css.scroll}>
           <div ref={scroll.columnRef} className={css.column} data-chat-flow=""
             data-chat-motion={deferCompletedTurns && scroll.initialized
@@ -277,18 +320,7 @@ export function ChatView({
                 </button>
               </div>
             )}
-            <MarkdownDelegateProvider
-              getTriggerProps={getMarkdownTriggerProps}
-              openFile={requestOpenFile}
-              openExternalLink={openExternalLink}
-              fileImages={fileImages}
-              renderCode={renderCode}
-            >
-              {renderSlot('conversation.chat.flow', {
-                entries, pendingInputs, lastInputTurn, deferCollapse,
-                cwd, openFile: requestOpenFile, inspectCall, inspectRequest, forkAt, loadImage,
-              }, { hookContext: flowContext })}
-            </MarkdownDelegateProvider>
+            {chatFlow}
             <div ref={interactionSurfaceRef} className={css.textInteraction} data-text-interaction-surface=""
               aria-hidden={textInteraction.active === null}>
               {textInteraction.active !== null && renderSlot('conversation.chat.text-interaction', {

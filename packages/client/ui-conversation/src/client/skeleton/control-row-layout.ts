@@ -24,12 +24,36 @@ export function observeControlRow(row: HTMLElement): () => void {
     row.toggleAttribute('data-model-compact', needed > available)
   }
   let frame: number | undefined
-  const resize = new ResizeObserver(() => {
+  let settleTimer: ReturnType<typeof setTimeout> | undefined
+  let deferred = false
+  const scheduleMeasure = (): void => {
     frame ??= requestAnimationFrame(() => {
       frame = undefined
       measure()
     })
+  }
+  const flushDeferred = (): void => {
+    if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
+    if (!deferred) return
+    deferred = false
+    scheduleMeasure()
+  }
+  const resize = new ResizeObserver(() => {
+    if (row.closest('[data-dragging], [data-width-dragging], [data-window-resizing]') !== null) {
+      deferred = true
+      if (settleTimer !== undefined) clearTimeout(settleTimer)
+      settleTimer = setTimeout(flushDeferred, 60)
+      return
+    }
+    deferred = false
+    if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
+    scheduleMeasure()
   })
+  const onPointerRelease = (): void => {
+    if (deferred) flushDeferred()
+  }
+  window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+  window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
   resize.observe(row)
   for (const child of row.children) resize.observe(child)
   const mutation = new MutationObserver(measure)
@@ -42,6 +66,9 @@ export function observeControlRow(row: HTMLElement): () => void {
   measure()
   return () => {
     if (frame !== undefined) cancelAnimationFrame(frame)
+    if (settleTimer !== undefined) clearTimeout(settleTimer)
+    window.removeEventListener('pointerup', onPointerRelease, true)
+    window.removeEventListener('pointercancel', onPointerRelease, true)
     resize.disconnect()
     mutation.disconnect()
     fonts.removeEventListener('loadingdone', measure)

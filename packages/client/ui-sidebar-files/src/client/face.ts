@@ -924,8 +924,32 @@ export function filesFace(
           actions.shown(paneId, false)
         }
         measure()
-        const observer = new ResizeObserver(measure)
+        let dragSettleTimer: ReturnType<typeof setTimeout> | undefined
+        let deferredMeasure = false
+        const flushMeasure = (): void => {
+          if (dragSettleTimer !== undefined) { clearTimeout(dragSettleTimer); dragSettleTimer = undefined }
+          if (!deferredMeasure) return
+          deferredMeasure = false
+          measure()
+        }
+        const onResize = (): void => {
+          if (row.closest('[data-dragging], [data-window-resizing]') !== null) {
+            deferredMeasure = true
+            if (dragSettleTimer !== undefined) clearTimeout(dragSettleTimer)
+            dragSettleTimer = setTimeout(flushMeasure, 60)
+            return
+          }
+          deferredMeasure = false
+          if (dragSettleTimer !== undefined) { clearTimeout(dragSettleTimer); dragSettleTimer = undefined }
+          measure()
+        }
+        const onPointerRelease = (): void => {
+          if (deferredMeasure) requestAnimationFrame(flushMeasure)
+        }
+        const observer = new ResizeObserver(onResize)
         observer.observe(row)
+        window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+        window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
         viewport?.addEventListener('change', measure)
         if (closable) {
           document.addEventListener('keydown', close)
@@ -937,7 +961,10 @@ export function filesFace(
         navigator.addEventListener('focusin', focusin)
         navigator.addEventListener('focusout', focusout)
         pane.unobserve = () => {
+          if (dragSettleTimer !== undefined) clearTimeout(dragSettleTimer)
           observer.disconnect()
+          window.removeEventListener('pointerup', onPointerRelease, true)
+          window.removeEventListener('pointercancel', onPointerRelease, true)
           viewport?.removeEventListener('change', measure)
           document.removeEventListener('keydown', close)
           row.removeEventListener('focusout', release)

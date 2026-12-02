@@ -4,8 +4,6 @@
   flex-direction: column;
   min-height: 0;
   flex: 1 1 auto;
-  /* Floating controls query this frame outside the clipped transcript. */
-  container-type: inline-size;
 }
 
 .root {
@@ -41,7 +39,7 @@
   overscroll-behavior-y: none;
 }
 
-.root[data-chat-following-tail] .scroll {
+.root[data-chat-following-tail] > .scroll {
   overflow-anchor: none;
 }
 
@@ -118,10 +116,57 @@
   --dsh-chat-flow-gap: 4px;
 }
 
-/* Settled-flow identity boundary. It is neutral until it becomes the natural
-   measurement/mount unit for a virtualizer without changing the column gap. */
+/* Settled-flow identity boundary. Extreme transcripts (200+ top-level rows,
+   marked data-chat-large-flow) opt into `content-visibility: auto` so reflows
+   stay bounded; typical transcripts keep rows unlocked to avoid scroll-in/out
+   DisplayLock layout pops on 120-240 Hz displays. */
 .flowItem {
   min-width: 0;
+}
+
+.virtualSpacer {
+  contain: strict;
+  flex: none;
+  margin-top: 0 !important;
+  pointer-events: none;
+}
+
+.column[data-chat-large-flow] .flowItem[data-chat-cv]:not([hidden]):not([data-chat-motion]),
+:global([data-width-dragging]) .flowItem[data-chat-cv]:not([hidden]):not([data-chat-motion]),
+:global([data-window-resizing]) .flowItem[data-chat-cv]:not([hidden]):not([data-chat-motion]) {
+  content-visibility: auto;
+  overflow-clip-margin: 8px;
+  contain-intrinsic-block-size: auto 48px;
+}
+
+.column[data-chat-large-flow] .flowItem[data-chat-cv="assistant"]:not([hidden]):not([data-chat-motion]),
+:global([data-width-dragging]) .flowItem[data-chat-cv="assistant"]:not([hidden]):not([data-chat-motion]),
+:global([data-window-resizing]) .flowItem[data-chat-cv="assistant"]:not([hidden]):not([data-chat-motion]) {
+  contain-intrinsic-block-size: auto 160px;
+}
+
+.column[data-chat-large-flow] .flowItem[data-chat-cv="user"]:not([hidden]):not([data-chat-motion]),
+:global([data-width-dragging]) .flowItem[data-chat-cv="user"]:not([hidden]):not([data-chat-motion]),
+:global([data-window-resizing]) .flowItem[data-chat-cv="user"]:not([hidden]):not([data-chat-motion]) {
+  contain-intrinsic-block-size: auto 72px;
+}
+
+.column[data-chat-large-flow] .flowItem[data-chat-cv="tail"]:not([hidden]):not([data-chat-motion]),
+:global([data-width-dragging]) .flowItem[data-chat-cv="tail"]:not([hidden]):not([data-chat-motion]),
+:global([data-window-resizing]) .flowItem[data-chat-cv="tail"]:not([hidden]):not([data-chat-motion]) {
+  contain-intrinsic-block-size: auto 44px;
+}
+
+/* Process-group rows never consume --dsh-chat-content-width; halting its
+   inheritance during width drags avoids restyling open group subtrees. */
+:global([data-width-dragging]) .flowItem[data-chat-flow-kind="turn-process"] {
+  --dsh-chat-content-width: 0px;
+}
+
+/* Suppress aside margin transition while dragging column or width handles. */
+:global([data-dragging]) .asideSlot,
+:global([data-width-dragging]) .asideSlot {
+  transition: none;
 }
 
 /* Bottom room: sized by the viewport owner while rows above the reader close,
@@ -478,4 +523,35 @@
   visibility: hidden;
   margin: 0;
   width: max-content;
+}
+
+/* Single-element hit-shield positioned above the transcript column (below
+   TurnNavigator 7, toBottom 8, aside/composer 9). Activating it during wheel
+   scrolls or sash/window drags suppresses transcript :hover invalidations and
+   wide-table scrollbar reflows in O(1) style work without toggling inherited
+   pointer-events across thousands of transcript descendants. */
+.scrollShield {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 6;
+  height: 0;
+  pointer-events: none;
+}
+
+.scrollShield:is(:global([data-conversation-scroll]) *) {
+  position: sticky;
+}
+
+.scrollShield[data-active]::after,
+:global([data-dragging]) .scrollShield::after,
+:global([data-window-resizing]) .scrollShield::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--dsh-conversation-viewport-height, 100vh);
+  pointer-events: auto;
 }

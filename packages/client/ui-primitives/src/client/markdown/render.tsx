@@ -286,7 +286,29 @@ export function wrapBlockChildren(elements: readonly ReactNode[], edges: boolean
  * other blocks (list items unwrap them when tight; footnote bodies receive
  * their back-references inside the trailing paragraph).
  */
-type BlockEntry = { paragraph: ReactNode[] } | { element: ReactNode }
+/** Whether an mdast paragraph holds two or more previewable image nodes (image-gallery CSS candidate). */
+function isImageGalleryParagraph(node: Md.RootContent, context: MarkdownRenderContext): boolean {
+  if (context.pathImages === undefined || node.type !== 'paragraph') return false
+  let images = 0
+  for (const child of node.children) {
+    if (child.type === 'image' || child.type === 'imageReference') {
+      images++
+      if (images >= 2) return true
+    }
+  }
+  return false
+}
+
+/** Whether a container starts or ends with an image-gallery candidate paragraph. */
+function hasImageGalleryEdge(children: readonly Md.RootContent[], context: MarkdownRenderContext): boolean {
+  if (context.pathImages === undefined) return false
+  const first = children[0]
+  const last = children.at(-1)
+  return (first !== undefined && isImageGalleryParagraph(first, context))
+    || (last !== undefined && isImageGalleryParagraph(last, context))
+}
+
+type BlockEntry = { paragraph: ReactNode[]; imageGallery?: boolean } | { element: ReactNode }
 
 /** Render container children into {@link BlockEntry} values, dropping empty renders. */
 function renderBlockEntries(
@@ -296,7 +318,10 @@ function renderBlockEntries(
   const entries: BlockEntry[] = []
   for (const [index, block] of blocks.entries()) {
     if (block.type === 'paragraph') {
-      entries.push({ paragraph: renderChildren(block.children, context) })
+      entries.push({
+        paragraph: renderChildren(block.children, context),
+        imageGallery: isImageGalleryParagraph(block, context),
+      })
     } else {
       const element = renderNode(block, index, context)
       if (element !== null) entries.push({ element })
@@ -317,12 +342,19 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
     case 'text':
       return node.value
     case 'paragraph':
-      return <p key={key}>{renderChildren(node.children, context)}</p>
+      return (
+        <p key={key} className={isImageGalleryParagraph(node, context) ? css.imageGalleryCandidate : undefined}>
+          {renderChildren(node.children, context)}
+        </p>
+      )
     case 'heading':
       return createElement(`h${node.depth}`, { key }, ...renderChildren(node.children, context))
     case 'blockquote':
       return (
-        <blockquote key={key}>
+        <blockquote
+          key={key}
+          className={hasImageGalleryEdge(node.children, context) ? css.hasImageGalleryCandidate : undefined}
+        >
           {wrapBlockChildren(
             renderChildren(node.children, { ...context, inBlockquote: true }).filter(child => child !== null),
             true,
@@ -514,13 +546,19 @@ function renderListItem(
     const isParagraph = 'paragraph' in entry
     if (loose || index !== 0 || !isParagraph) parts.push('\n')
     if (!isParagraph) parts.push(entry.element)
-    else if (loose) parts.push(<p key={`p-${index}`}>{entry.paragraph}</p>)
-    else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>)
+    else if (loose) {
+      parts.push(
+        <p key={`p-${index}`} className={entry.imageGallery === true ? css.imageGalleryCandidate : undefined}>
+          {entry.paragraph}
+        </p>,
+      )
+    } else parts.push(<Fragment key={`p-${index}`}>{entry.paragraph}</Fragment>)
   }
   const tail = entries[entries.length - 1]
   if (tail !== undefined && (loose || !('paragraph' in tail))) parts.push('\n')
+  const itemClass = clsx(task && 'task-list-item', hasImageGalleryEdge(item.children, context) && css.hasImageGalleryCandidate)
   return (
-    <li key={key} className={task ? 'task-list-item' : undefined}>
+    <li key={key} className={itemClass || undefined}>
       {parts}
     </li>
   )

@@ -144,6 +144,10 @@ function TurnNavigatorRail(
           height: Math.round(box?.blockSize ?? entry.contentRect.height),
         }
         const initial = initialization.current
+        // When the narrow-width container query hides the rail, keep the last
+        // virtualizer rect so the marks stay mounted inside the hidden nav
+        // instead of triggering removeChild + ancestor :has() invalidations mid-resize.
+        if (rect.height === 0 && initial.placed) return
         if (!initial.placed && rect.height > 0) {
           const max = Math.max(0, instance.getTotalSize() - rect.height)
           const center = initial.index * TURN_SPACING_PX + RAIL_INSET_PX

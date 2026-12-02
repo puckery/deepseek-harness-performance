@@ -6,6 +6,7 @@ import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { useChatNavigation, type ChatNavigation, type ChatNavigationInput } from './use-chat-navigation.ts'
 import { useChatReading, type ChatReadingState } from './use-chat-reading.ts'
 import { useChatViewport } from './use-chat-viewport.ts'
+import type { VirtualFlowBridge } from './use-chat-flow-window.ts'
 import type { FlowMotionRows } from './flow-motion.ts'
 
 /** Committed content and Session operations used to reconcile scroll ownership. */
@@ -29,6 +30,7 @@ export interface ChatScrollInput extends ChatNavigationInput {
 interface ChatScrollState extends ChatReadingState {
   readonly listRef: RefObject<HTMLDivElement | null>
   readonly columnRef: RefObject<HTMLDivElement | null>
+  readonly shieldRef: RefObject<HTMLDivElement | null>
   readonly busyTurn: number | null
   readonly navigateToTurn: ChatNavigation['navigateToTurn']
   readonly loadEarlier: ChatNavigation['loadEarlier']
@@ -36,6 +38,7 @@ interface ChatScrollState extends ChatReadingState {
   readonly historyProcessing: boolean
   readonly historyPending: boolean
   readonly historyEdgeRef: (element: HTMLDivElement | null) => void
+  readonly setVirtualBridge: (bridge: VirtualFlowBridge | null) => void
   readonly returnToBottom: () => void
   readonly motion: FlowMotionRows
 }
@@ -53,7 +56,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
     deferCompletedTurns, loadedTurns, chatScroll, hasMore, loadingOlder, historyLoadStatus,
     loadOlder, consumeOlder, loadThrough, transcriptView,
   } = input
-  const { viewport, listRef, columnRef } = useChatViewport()
+  const { viewport, listRef, columnRef, shieldRef } = useChatViewport()
   const [historyInputHeld, setHistoryInputHeld] = useState(false)
   const { reading, state } = useChatReading(viewport, chatScroll, loadedTurns.at(-1)?.turn ?? null)
   const navigationInput = useMemo(() => ({
@@ -197,13 +200,14 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
   }, [navigation, reading, cancelPendingFollow])
 
   return {
-    listRef, columnRef, ...state, busyTurn, motion: viewport.motion,
+    listRef, columnRef, shieldRef, ...state, busyTurn, motion: viewport.motion,
     navigateToTurn: navigation.navigateToTurn,
     loadEarlier: navigation.loadEarlier,
     historyPending,
     historyProcessing,
     historyInputHeld,
     historyEdgeRef: viewport.setHistoryEdge,
+    setVirtualBridge: viewport.setVirtualBridge,
     returnToBottom,
   }
 }

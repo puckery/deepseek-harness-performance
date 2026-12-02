@@ -27,16 +27,30 @@ export function bindDocumentViewport(page: Document): () => DocumentViewport {
  */
 export function documentViewport(page: Document): HostObservable<DocumentViewport> {
   let snapshot: DocumentViewport | undefined
+  let subscribers = 0
+  const read = (): DocumentViewport => {
+    const { clientWidth: width, clientHeight: height } = page.documentElement
+    if (snapshot?.width !== width || snapshot.height !== height) snapshot = { width, height }
+    return snapshot
+  }
   return {
     getSnapshot() {
-      const { clientWidth: width, clientHeight: height } = page.documentElement
-      if (snapshot?.width !== width || snapshot.height !== height) snapshot = { width, height }
-      return snapshot
+      // While subscribed, window resize updates keep the cached snapshot fresh so React's
+      // render/commit snapshot checks never force a synchronous document layout read.
+      return subscribers > 0 && snapshot !== undefined ? snapshot : read()
     },
     subscribe(listener) {
+      subscribers++
+      const onResize = (): void => {
+        read()
+        listener()
+      }
       const view = page.defaultView
-      view?.addEventListener('resize', listener)
-      return () => { view?.removeEventListener('resize', listener) }
+      view?.addEventListener('resize', onResize)
+      return () => {
+        subscribers--
+        view?.removeEventListener('resize', onResize)
+      }
     },
   }
 }

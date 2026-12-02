@@ -87,8 +87,26 @@
   display: none;
 }
 
-:global(html[data-windows-titlebar]:has([data-sidebar-collapsed='true'])) {
+:global(html[data-windows-titlebar][data-windows-sidebar-collapsed]) {
   --dsh-windows-menu-start: 84px;
+}
+
+@keyframes sidebar-content-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Pure compositor opacity reveal for non-fixed sidebar content when expanding,
+   scoped strictly to .sidebarCol[data-sidebar-reveal] so .centerCol is never invalidated. */
+:global([data-sidebar-reveal]) .root .newSessionRow,
+:global([data-sidebar-reveal]) .root .panelList,
+:global([data-sidebar-reveal]) .root .regionArea,
+:global([data-sidebar-reveal]) .root .footArea {
+  animation: sidebar-content-reveal 120ms ease-out both;
 }
 
 :global([data-windows-titlebar]) .collapsed .newSession {
@@ -144,6 +162,13 @@
 /* The width follows the frame's track easing, which its owner props report. */
 .root[data-sidebar-animating] {
   transition: width var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+/* During active column sash drags, fill the live grid track natively so
+   AppFrame never mutates inline widths across slot boundaries per frame. */
+:global([data-dragging]) .root:not(.collapsed) {
+  width: 100% !important;
+  transition: none;
 }
 
 /* Collapse phase 1: the whole frozen-width content fades out in place over
@@ -906,7 +931,11 @@
   )) > *,
   .railIn .panelList,
   .railIn .footArea,
-  .railIn .regionArea {
+  .railIn .regionArea,
+  :global([data-sidebar-reveal]) .root .newSessionRow,
+  :global([data-sidebar-reveal]) .root .panelList,
+  :global([data-sidebar-reveal]) .root .regionArea,
+  :global([data-sidebar-reveal]) .root .footArea {
     transition: none;
     animation: none;
   }

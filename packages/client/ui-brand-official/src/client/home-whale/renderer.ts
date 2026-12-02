@@ -144,12 +144,37 @@ export function attachPixelWhale(canvas: HTMLCanvasElement, options: WhaleArtwor
   }
 
   // Layout redraws all code lettering, so bursts of size or theme changes collapse into one frame.
-  function scheduleResize(): void {
+  // During interactive sidebar/window drags, defer GPU backbuffer reallocation until settle so
+  // dragging over the home screen never reallocates the canvas texture every frame.
+  let dragSettleTimer: ReturnType<typeof setTimeout> | undefined
+  let deferredResize = false
+  function flushDeferredResize(): void {
+    if (dragSettleTimer !== undefined) { clearTimeout(dragSettleTimer); dragSettleTimer = undefined }
+    if (!deferredResize || disposed) return
+    deferredResize = false
+    scheduleImmediateResize()
+  }
+  function scheduleImmediateResize(): void {
     if (disposed || layoutFrame !== 0) return
     layoutFrame = requestAnimationFrame(() => {
       layoutFrame = 0
       resize()
     })
+  }
+  function scheduleResize(): void {
+    if (disposed) return
+    if (canvas.closest('[data-dragging], [data-window-resizing]') !== null) {
+      deferredResize = true
+      if (dragSettleTimer !== undefined) clearTimeout(dragSettleTimer)
+      dragSettleTimer = setTimeout(flushDeferredResize, 80)
+      return
+    }
+    deferredResize = false
+    if (dragSettleTimer !== undefined) { clearTimeout(dragSettleTimer); dragSettleTimer = undefined }
+    scheduleImmediateResize()
+  }
+  const onPointerRelease = (): void => {
+    if (deferredResize) flushDeferredResize()
   }
 
   function begin(): void {
@@ -205,6 +230,8 @@ export function attachPixelWhale(canvas: HTMLCanvasElement, options: WhaleArtwor
   sizeObserver.observe(canvas)
   visibilityObserver.observe(canvas)
   document.addEventListener('visibilitychange', resume)
+  window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+  window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
   media.addEventListener('change', resume)
   resize()
   const dispose = (): void => {
@@ -212,6 +239,8 @@ export function attachPixelWhale(canvas: HTMLCanvasElement, options: WhaleArtwor
     stop()
     cancelAnimationFrame(layoutFrame)
     layoutFrame = 0
+    if (dragSettleTimer !== undefined) { clearTimeout(dragSettleTimer); dragSettleTimer = undefined }
+    deferredResize = false
     image.onload = image.onerror = null
     image.removeAttribute('src')
     pixels = undefined
@@ -220,6 +249,8 @@ export function attachPixelWhale(canvas: HTMLCanvasElement, options: WhaleArtwor
     sizeObserver.disconnect()
     visibilityObserver.disconnect()
     document.removeEventListener('visibilitychange', resume)
+    window.removeEventListener('pointerup', onPointerRelease, true)
+    window.removeEventListener('pointercancel', onPointerRelease, true)
     media.removeEventListener('change', resume)
   }
   return { play, redraw: scheduleResize, dispose }

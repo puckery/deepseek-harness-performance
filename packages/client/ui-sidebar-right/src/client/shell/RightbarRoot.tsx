@@ -1,5 +1,5 @@
 /** Root-scoped controller for the right Sidebar's Session content. */
-import { useLayoutEffect } from 'react'
+import { memo, useLayoutEffect } from 'react'
 import type { HostObservable, InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SidebarSessionViewSnapshot } from '../session-views.ts'
@@ -14,9 +14,28 @@ export interface RightbarRootInjected {
 
 type RootProps = PropsRuntime<'rightbar'> & PropsRenderSlots<'rightbar.session'> & InjectFace<RightbarRootInjected>
 
-function SessionView({ view, visible, SessionProvider, renderSlot, mountView, width, viewportWidth, canShow }:
+type SessionViewProps =
   Pick<RootProps, 'SessionProvider' | 'renderSlot' | 'mountView' | 'width' | 'viewportWidth' | 'canShow'>
-  & { readonly view: SidebarSessionViewSnapshot; readonly visible: boolean }) {
+  & { readonly view: SidebarSessionViewSnapshot; readonly visible: boolean }
+
+/** Skip re-rendering hidden retained Sessions while dragging/resizing the active frame. */
+function sameSessionViewProps(previous: SessionViewProps, next: SessionViewProps): boolean {
+  const prevActive = previous.visible && previous.view.selected
+  const nextActive = next.visible && next.view.selected
+  if (prevActive !== nextActive) return false
+  if (previous.view !== next.view || previous.SessionProvider !== next.SessionProvider
+    || previous.renderSlot !== next.renderSlot || previous.mountView !== next.mountView) {
+    return false
+  }
+  if (!nextActive) return true
+  return previous.width === next.width
+    && (previous.viewportWidth < 768) === (next.viewportWidth < 768)
+    && previous.canShow === next.canShow
+}
+
+const SessionView = memo(function SessionView({
+  view, visible, SessionProvider, renderSlot, mountView, width, viewportWidth, canShow,
+}: SessionViewProps) {
   useLayoutEffect(() => mountView(view.reference), [mountView, view.reference])
   const active = visible && view.selected
   return <div className={css.session} hidden={!active} data-sidebar-right-session={view.sessionId}>
@@ -24,7 +43,7 @@ function SessionView({ view, visible, SessionProvider, renderSlot, mountView, wi
       {renderSlot('rightbar.session', { width, viewportWidth, canShow, active, retainTab: view.retainTab })}
     </SessionProvider>
   </div>
-}
+}, sameSessionViewProps)
 
 /**
  * Keep independent Session subtrees and hide those outside the selected Conversation.

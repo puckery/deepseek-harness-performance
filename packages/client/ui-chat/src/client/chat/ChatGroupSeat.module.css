@@ -2,6 +2,26 @@
   min-width: 0;
 }
 
+:global([data-chat-large-flow]) .root[data-chat-cv="group-closed"]:not([hidden]):not([data-chat-motion]),
+:global([data-width-dragging]) .root[data-chat-cv="group-closed"]:not([hidden]):not([data-chat-motion]),
+:global([data-window-resizing]) .root[data-chat-cv="group-closed"]:not([hidden]):not([data-chat-motion]) {
+  content-visibility: auto;
+  overflow-clip-margin: 8px;
+  contain-intrinsic-block-size: auto 28px;
+}
+
+:global([data-chat-large-flow]) .root[data-chat-cv="group-open"]:not([hidden]):not([data-chat-motion]),
+:global([data-width-dragging]) .root[data-chat-cv="group-open"]:not([hidden]):not([data-chat-motion]),
+:global([data-window-resizing]) .root[data-chat-cv="group-open"]:not([hidden]):not([data-chat-motion]) {
+  content-visibility: auto;
+  overflow-clip-margin: 8px;
+  contain-intrinsic-block-size: auto 240px;
+}
+
+:global([data-width-dragging]) .root {
+  --dsh-chat-content-width: 0px;
+}
+
 .title {
   display: flex;
   max-width: 100%;
@@ -101,10 +121,18 @@
 
 .body {
   --dsh-chat-flow-gap: 4px;
-  max-height: min(400px, 50vh);
+  max-height: 400px;
   overflow-y: auto;
   overscroll-behavior-y: auto;
   scrollbar-gutter: stable;
+}
+
+/* Equivalent to min(400px, 50vh), but avoids ViewportUnits invalidations on
+   every process group during horizontal window resizes when height > 800px. */
+@media (max-height: 800px) {
+  .body {
+    max-height: 50vh;
+  }
 }
 
 .label {
@@ -147,6 +175,17 @@
 .content > * { flex-shrink: 0; }
 .content > :not([hidden]):not(:empty) ~ [data-chat-flow-key]:not([hidden]):not(:empty) {
   margin-top: var(--dsh-chat-flow-gap, 4px);
+}
+.virtualSpacer {
+  flex: none;
+  pointer-events: none;
+}
+.virtualItem {
+  min-width: 0;
+  padding-bottom: var(--dsh-chat-flow-gap, 4px);
+}
+.virtualItem:last-child {
+  padding-bottom: 0;
 }
 .expandedBody {
   max-height: none;

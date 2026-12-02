@@ -44,6 +44,7 @@
   cursor: pointer;
   pointer-events: auto;
   transform: translateY(-50%);
+  will-change: transform;
 }
 
 /* The frame's inner scroller: no visible scrollbar, no scroll chaining into
@@ -106,7 +107,6 @@
   content: '';
   transform: translateY(-50%) scaleX(0.6);
   transform-origin: left center;
-  transition: transform 140ms ease, background-color 140ms ease;
 }
 
 /* Ordered before hover/active so those states keep their stronger tick. */
@@ -205,10 +205,22 @@
   50% { opacity: 0.35; }
 }
 
+/* Hide visually rather than display:none so crossing the 900px threshold during
+   sidebar/window resizes never destroys and recreates dozens of mark buttons or
+   triggers :has() and scroll-position invalidations. */
 @container (max-width: 900px) {
   .frame {
-    display: none;
+    visibility: hidden;
+    pointer-events: none;
   }
+}
+
+/* While dragging column sashes, hide the left-anchored rail on the compositor
+   so it stays clear of the GPU-translated scrollport and reappears at the new
+   edge on release. */
+:global([data-dragging]) .frame {
+  opacity: 0;
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

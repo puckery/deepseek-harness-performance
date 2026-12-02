@@ -130,15 +130,46 @@ export function ConversationSessionHeader({
     // The row has padding but no border or scrollbar, so its rounded border-box width equals clientWidth.
     // A transition keeps React 19 from rendering the fold inside this delivery together with synchronous updates
     // from other observers, where the resized row would leave a ResizeObserver notification undelivered.
+    // During active sash drags or window resizes, coalesce updates to settle so every drag frame stays free of React work.
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let pendingLimit: number | null = null
+    const flush = (): void => {
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      if (pendingLimit === null) return
+      const next = pendingLimit
+      pendingLimit = null
+      startTransition(() => { setVisibleViewLimit(next) })
+    }
     const observer = new ResizeObserver((entries) => {
-      startTransition(() => {
-        for (const entry of entries) {
-          for (const size of entry.borderBoxSize) setVisibleViewLimit(Math.max(1, Math.floor((Math.round(size.inlineSize) - 48) / 120)))
+      let nextLimit: number | null = null
+      for (const entry of entries) {
+        for (const size of entry.borderBoxSize) {
+          nextLimit = Math.max(1, Math.floor((Math.round(size.inlineSize) - 48) / 120))
         }
-      })
+      }
+      if (nextLimit === null) return
+      if (row.closest('[data-dragging], [data-window-resizing]') !== null) {
+        pendingLimit = nextLimit
+        if (settleTimer !== null) clearTimeout(settleTimer)
+        settleTimer = setTimeout(flush, 60)
+        return
+      }
+      pendingLimit = null
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      startTransition(() => { setVisibleViewLimit(nextLimit) })
     })
+    const onPointerRelease = (): void => {
+      if (pendingLimit !== null) requestAnimationFrame(flush)
+    }
+    window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+    window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
     observer.observe(row, { box: 'border-box' })
-    return () => { observer.disconnect() }
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('pointerup', onPointerRelease, true)
+      window.removeEventListener('pointercancel', onPointerRelease, true)
+      if (settleTimer !== null) clearTimeout(settleTimer)
+    }
   }, [showTabs, hasEntryActions])
   const { visibleTabs, moreTabs } = useMemo(() => {
     const preferred = [
@@ -239,7 +270,7 @@ export function ConversationSessionHeader({
                 role="tab"
                 aria-selected={viewTab.id === active?.id}
                 className={clsx(css.tab, viewTab.id === active?.id && css.tabActive)}
-                onClick={() => { selectView(viewTab.id) }}
+                onClick={() => { startTransition(() => { selectView(viewTab.id) }) }}
               >
                 <ViewTabLabel label={viewTab.label} />
               </button>

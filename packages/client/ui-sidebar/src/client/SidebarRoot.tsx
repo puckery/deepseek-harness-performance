@@ -183,7 +183,23 @@ export function SidebarRoot({
     return () => { window.clearTimeout(timer) }
   }, [collapsed, drawer])
   const windowsTitlebar = document.documentElement.hasAttribute('data-windows-titlebar')
+  useLayoutEffect(() => {
+    if (!windowsTitlebar) return
+    const menu = document.querySelector<HTMLElement>('[data-windows-menu]')
+    if (menu !== null) {
+      if (collapsed) menu.style.setProperty('--dsh-windows-menu-start', '84px')
+      else menu.style.removeProperty('--dsh-windows-menu-start')
+      return () => { menu.style.removeProperty('--dsh-windows-menu-start') }
+    }
+    const root = document.documentElement
+    root.toggleAttribute('data-windows-sidebar-collapsed', collapsed)
+    return () => { root.removeAttribute('data-windows-sidebar-collapsed') }
+  }, [windowsTitlebar, collapsed])
   const wide = drawer || (windowsTitlebar ? !collapsed : !collapsed || !settled)
+  // On Windows the collapsed sidebar hides .panelList, .regionArea, and .footArea via display:none
+  // (no 56px icon rail). Keep them mounted in wide mode so collapse/expand never tears down and
+  // remounts WorkspaceBrowser / SessionTree (~55ms JS spike per toggle).
+  const bodyWide = windowsTitlebar ? true : wide
   const [scrollHandoff] = useState(createScrollHandoff)
   const sectionHookContext = useMemo<SidebarSectionHookContext>(
     () => ({ useSectionScroller: scrollHandoff.useSectionScroller }), [scrollHandoff],
@@ -232,6 +248,9 @@ export function SidebarRoot({
   // element's own leave stays as the one signal geometry cannot give: a
   // pointer that leaves the window emits no further moves.
   const trackPointer = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    // Active drag gestures (sidebar/rightbar resize, selection) must not trigger
+    // synchronous getBoundingClientRect() layout reads on every pointermove.
+    if (event.type === 'pointermove' && event.buttons !== 0) return
     const rect = event.currentTarget.getBoundingClientRect()
     setPointerInside(event.clientX >= rect.left && event.clientX < rect.right
       && event.clientY >= rect.top && event.clientY < rect.bottom)
@@ -391,7 +410,7 @@ export function SidebarRoot({
                   key={id}
                   id={id}
                   label={label}
-                  wide={wide}
+                  wide={bodyWide}
                   unpinLabel={t('panels.unpin', { name: label })}
                   unpinTooltip={t('panels.unpinTooltip')}
                   canUnpin={hasEntryActions && id !== FIXED_PANEL_ID}
@@ -404,7 +423,7 @@ export function SidebarRoot({
               ))}
               {hasEntryActions && (
                 <PanelMoreMenu
-                  wide={wide}
+                  wide={bodyWide}
                   label={t('panels.more')}
                   entries={panels.filter(({ id }) => id !== FIXED_PANEL_ID)
                     .map(({ id, label }) => ({ id, label, pinned: !unpinned.includes(id), active: id === activePanelId }))}
@@ -423,7 +442,7 @@ export function SidebarRoot({
           )}
           <div className={css.regionArea}>
             {renderSlot('sidebar.workspaces', {
-              wide,
+              wide: bodyWide,
               expandSidebar: () => { if (collapsed) toggleSidebar() },
             }, { hookContext: sectionHookContext })}
           </div>
@@ -438,10 +457,10 @@ export function SidebarRoot({
       {/* Footer actions stack above Settings in both sidebar widths. */}
       <div className={css.footArea}>
         <div className={css.footerActions}>
-          {renderSlot('sidebar.footer.action', { wide })}
+          {renderSlot('sidebar.footer.action', { wide: bodyWide })}
         </div>
         <div className={css.settingsArea}>
-          {renderSlot('sidebar.settings', { wide })}
+          {renderSlot('sidebar.settings', { wide: bodyWide })}
         </div>
       </div>
     </div>

@@ -155,9 +155,38 @@ export function ZoomViewport(props: ZoomViewportProps): ReactNode {
     const measure = (): void => { setViewportWidth(node.clientWidth) }
     measure()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
+    let settleTimer: ReturnType<typeof setTimeout> | undefined
+    let deferred = false
+    const flush = (): void => {
+      if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
+      if (!deferred) return
+      deferred = false
+      measure()
+    }
+    const onResize = (): void => {
+      if (node.closest('[data-dragging], [data-window-resizing]') !== null) {
+        deferred = true
+        if (settleTimer !== undefined) clearTimeout(settleTimer)
+        settleTimer = setTimeout(flush, 60)
+        return
+      }
+      deferred = false
+      if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
+      measure()
+    }
+    const onPointerRelease = (): void => {
+      if (deferred) requestAnimationFrame(flush)
+    }
+    const observer = new ResizeObserver(onResize)
     observer.observe(node)
-    return () => { observer.disconnect() }
+    window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+    window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
+    return () => {
+      if (settleTimer !== undefined) clearTimeout(settleTimer)
+      observer.disconnect()
+      window.removeEventListener('pointerup', onPointerRelease, true)
+      window.removeEventListener('pointercancel', onPointerRelease, true)
+    }
   }, [])
   useEffect(() => {
     if (pinchTimer.current !== undefined) return

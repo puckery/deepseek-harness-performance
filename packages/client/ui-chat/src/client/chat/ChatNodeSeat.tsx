@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ConversationLocationDataStore, ConversationTurnDataMap } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -27,6 +27,12 @@ interface ChatNodeSeatProps extends ChatNodeOwnerProps {
   readonly useChatNodeBottom: ChatFlowSlotProps['useChatNodeBottom']
   readonly deferCollapse: boolean
   readonly useGroupAction: ChatFlowSlotProps['useGroupAction']
+  /** Suppress nested content-visibility observers when an ancestor process group is collapsed. */
+  readonly suppressCv?: boolean
+  /** Virtual list index when mounted inside a virtualized ChatFlow. */
+  readonly virtualIndex?: number
+  /** Measure callback supplied by a virtualized ChatFlow. */
+  readonly measureElement?: (element: HTMLElement | null) => void
 }
 
 type RoutedChatNodeOwner = {
@@ -44,6 +50,45 @@ function turnOf(node: ChatNode | undefined): number | undefined {
 }
 
 /**
+ * Matches a GFM table row with 4+ columns, which MarkdownText marks `.md-table-wide`
+ * to break out past `.column`. Those rows skip `content-visibility: auto` so paint
+ * containment cannot clip horizontal breakout.
+ */
+const WIDE_TABLE_ROW = /^\s*\|?(?:[^|\n]+\|){3,}[^|\n]*$/mu
+
+type ContentVisibilityBucket = 'assistant' | 'user' | 'tail' | 'row'
+
+function contentVisibilityBucket(
+  node: ChatNode,
+  turnOpen: boolean,
+  bottom: boolean | undefined,
+  processHidden: boolean,
+): ContentVisibilityBucket | undefined {
+  if (turnOpen || bottom === true || processHidden) return undefined
+  switch (node.kind) {
+    case 'turn-process':
+      return undefined
+    case 'assistant-step': {
+      if (node.data.status === 'running') return undefined
+      const blocks = node.data.blocks
+      let hasVisible = node.data.status === 'interrupted'
+      for (const block of blocks) {
+        if (block.kind !== 'tool-call') hasVisible = true
+        if (block.kind === 'text' && WIDE_TABLE_ROW.test(block.text)) return undefined
+      }
+      return hasVisible ? 'assistant' : undefined
+    }
+    case 'user':
+    case 'steering':
+      return 'user'
+    case 'turn-tail':
+      return 'tail'
+    default:
+      return 'row'
+  }
+}
+
+/**
  * Subscribe, apply Turn-process visibility, and dispatch one stable Context key.
  * Policy reads select this seat's own conclusion, so a mode change re-renders
  * only seats whose visibility actually changes.
@@ -51,7 +96,8 @@ function turnOf(node: ChatNode | undefined): number | undefined {
 export const ChatNodeSeat = memo(function ChatNodeSeat({
   nodeKey, groupPart, useChatNode, useChatNodeProcess, usePresentation,
   cwd, openFile, inspectCall, inspectRequest, forkAt,
-  loadImage, useStore, actions, renderSlot, t, useChatNodeBottom, deferCollapse, useGroupAction,
+  loadImage, useStore, actions, renderSlot, t, useChatNodeBottom, deferCollapse, useGroupAction, suppressCv,
+  virtualIndex, measureElement,
 }: ChatNodeSeatProps) {
   const bottom = useChatNodeBottom(nodeKey)
   const node = useChatNode(nodeKey)
@@ -135,6 +181,11 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
     : false
   const stepRunsGroupedHere = usePresentation(policy =>
     stepRunsGrouped(policy.stepGrouping, turnOpen, bottom === true && deferCollapse))
+  useLayoutEffect(() => {
+    if (measureElement === undefined || wrapperRef.current === null) return
+    measureElement(wrapperRef.current)
+    return () => { measureElement(null) }
+  }, [measureElement, wrapperRef, virtualIndex, processHidden])
   const owner = useMemo<ChatNodeOwnerProps | null>(() => node === undefined
     ? null
     : {
@@ -157,10 +208,14 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
   // distribute an object containing a union into a union of objects itself.
   const routedOwner = { ...owner, node: routedNode } as RoutedChatNodeOwner
   const flowKey = groupPart === undefined || groupPart === 'response' ? routedNode.key : JSON.stringify([routedNode.key, groupPart])
+  const contentVisibility = suppressCv === true
+    ? undefined
+    : contentVisibilityBucket(routedNode, turnOpen, bottom, processHidden)
   return (
     <div
       ref={wrapperRef}
       className={css.flowItem}
+      data-index={virtualIndex}
       data-chat-anchor-key={flowKey}
       data-chat-flow-key={flowKey}
       data-chat-paging-anchor={routedNode.kind !== 'turn-process' || undefined}
@@ -168,6 +223,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       data-chat-group-part={groupPart}
       data-chat-flow-kind={routedNode.kind}
       data-chat-turn={turn}
+      data-chat-cv={contentVisibility}
       data-turn-process-member={processMember || undefined}
       data-turn-process-hidden={processHidden || undefined}
     >

@@ -36,8 +36,8 @@ function resolveContentWidth(columnWidth: number, preference: number | null): nu
  * @param body - the Conversation body that holds the handles and the scrollport.
  * @returns 1 while the scrollport pads its end for a reserve, otherwise 2.
  */
-function widthPerPixel(body: HTMLElement): number {
-  const scrollport = body.querySelector<HTMLElement>('[data-conversation-scroll]')
+function widthPerPixel(body: HTMLElement, cachedScrollport?: HTMLElement | null): number {
+  const scrollport = cachedScrollport ?? body.querySelector<HTMLElement>('[data-conversation-scroll]')
   /* v8 ignore next -- the Conversation body always contains its scroll element. */
   if (scrollport === null) return 2
   return Number.parseFloat(getComputedStyle(scrollport).paddingInlineEnd) > 0 ? 1 : 2
@@ -68,6 +68,10 @@ function WidthHandle(props: {
   const width = useRef(0)
   const origin = useRef(0)
   const latest = useRef(0)
+  /** Handle top cached at drag start so pointermove avoids forced layout reads. */
+  const handleTop = useRef(0)
+  /** Last pointer-y written to the handle glow property to avoid redundant style writes. */
+  const lastPointerY = useRef<number | null>(null)
   /** Pointer X the width was last advanced to. */
   const applied = useRef(0)
   const frame = useRef<number | null>(null)
@@ -87,19 +91,26 @@ function WidthHandle(props: {
   const onPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
+    const target = event.currentTarget
+    target.setPointerCapture(event.pointerId)
     origin.current = event.clientX
     latest.current = event.clientX
     applied.current = event.clientX
+    handleTop.current = target.getBoundingClientRect().top
+    lastPointerY.current = null
     width.current = callbacks.current.onStart()
     dragging.current = true
-    event.currentTarget.toggleAttribute('data-dragging', true)
+    target.toggleAttribute('data-dragging', true)
   }, [])
   const onPointerMove = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (!dragging.current) return
-    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
-    const box = event.currentTarget.getBoundingClientRect()
-    event.currentTarget.style.setProperty('--dsh-width-handle-pointer-y', `${event.clientY - box.top}px`)
+    const target = event.currentTarget
+    if (!target.hasPointerCapture(event.pointerId)) return
+    const pointerY = event.clientY - handleTop.current
+    if (pointerY !== lastPointerY.current) {
+      lastPointerY.current = pointerY
+      target.style.setProperty('--dsh-width-handle-pointer-y', `${pointerY}px`)
+    }
     latest.current = event.clientX
     frame.current ??= requestAnimationFrame(() => {
       frame.current = null
@@ -158,41 +169,116 @@ function WidthHandle(props: {
  * @returns two active-phase width handles, or no controls outside the active phase.
  */
 export function ConversationWidthControls({ container, phase }: ConversationWidthControlsProps) {
+  const published = useRef<{ column: number | null; userWidth: number | null }>({ column: null, userWidth: null })
   const publishWidths = useCallback((container: HTMLDivElement, column: number): void => {
     // The axis registers these inputs without inheritance, so they belong on the body that derives from them.
-    container.style.setProperty('--dsh-conversation-column-width', `${column}px`)
+    if (published.current.column !== column) {
+      published.current.column = column
+      container.style.setProperty('--dsh-conversation-column-width', `${column}px`)
+    }
     const preference = readWidthPreference()
-    if (preference === null) container.style.removeProperty('--dsh-chat-user-width')
-    else container.style.setProperty('--dsh-chat-user-width', `${resolveContentWidth(column, preference)}px`)
+    const nextUserWidth = preference === null ? null : resolveContentWidth(column, preference)
+    if (published.current.userWidth !== nextUserWidth) {
+      published.current.userWidth = nextUserWidth
+      if (nextUserWidth === null) container.style.removeProperty('--dsh-chat-user-width')
+      else container.style.setProperty('--dsh-chat-user-width', `${nextUserWidth}px`)
+    }
   }, [])
 
   useLayoutEffect(() => {
     if (container === null) return
+    published.current = { column: null, userWidth: null }
+    let lastResizeAt = 0
+    let rapidCount = 0
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let pendingColumn: number | null = null
+    const flushPending = (): void => {
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      if (pendingColumn === null) return
+      const finalColumn = pendingColumn
+      pendingColumn = null
+      rapidCount = 0
+      publishWidths(container, finalColumn)
+    }
     const observer = new ResizeObserver((entries) => {
+      let nextColumn: number | null = null
       for (const entry of entries) {
-        for (const size of entry.borderBoxSize) publishWidths(container, Math.round(size.inlineSize))
+        for (const size of entry.borderBoxSize) nextColumn = Math.round(size.inlineSize)
       }
+      if (nextColumn === null || nextColumn === published.current.column) return
+      const now = performance.now()
+      rapidCount = lastResizeAt > 0 && now - lastResizeAt <= 160 ? rapidCount + 1 : 0
+      lastResizeAt = now
+      const interactiveResize = container.closest('[data-dragging], [data-window-resizing]') !== null
+      // During continuous OS window/sidebar resize bursts, hold the inherited
+      // --dsh-chat-content-width steady so every pixel does not restyle and
+      // reflow the transcript; .column's width:100% still shrinks naturally
+      // and the exact adaptive width commits as soon as the gesture releases/settles.
+      if (interactiveResize || rapidCount >= 2) {
+        pendingColumn = nextColumn
+        if (settleTimer !== null) clearTimeout(settleTimer)
+        settleTimer = setTimeout(flushPending, 60)
+        return
+      }
+      pendingColumn = null
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      publishWidths(container, nextColumn)
     })
+    const onPointerRelease = (): void => {
+      if (pendingColumn !== null) requestAnimationFrame(flushPending)
+    }
+    window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+    window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
     observer.observe(container, { box: 'border-box' })
     publishWidths(container, container.offsetWidth)
-    return () => { observer.disconnect() }
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('pointerup', onPointerRelease, true)
+      window.removeEventListener('pointercancel', onPointerRelease, true)
+      if (settleTimer !== null) clearTimeout(settleTimer)
+    }
   }, [container, publishWidths])
 
+  const dragColumnWidth = useRef(0)
+  const dragScrollport = useRef<HTMLElement | null>(null)
+  const dragHasEndReserve = useRef(false)
   const onStart = useCallback((): number => {
     if (container === null) return 680
-    return resolveContentWidth(container.offsetWidth, readWidthPreference())
+    dragColumnWidth.current = container.offsetWidth
+    dragScrollport.current = container.querySelector<HTMLElement>('[data-conversation-scroll]')
+    const reserve = Number.parseFloat(getComputedStyle(container).getPropertyValue('--dsh-chat-end-reserve'))
+    dragHasEndReserve.current = Number.isFinite(reserve) && reserve > 0
+      || (dragScrollport.current !== null
+        && Number.parseFloat(getComputedStyle(dragScrollport.current).paddingInlineEnd) > 0)
+    container.toggleAttribute('data-width-dragging', true)
+    return resolveContentWidth(dragColumnWidth.current, readWidthPreference())
   }, [container])
   const onDrag = useCallback((width: number): void => {
     if (container === null) return
-    container.style.setProperty('--dsh-chat-user-width', `${resolveContentWidth(container.offsetWidth, width)}px`)
+    const columnWidth = dragColumnWidth.current > 0 ? dragColumnWidth.current : container.offsetWidth
+    const next = resolveContentWidth(columnWidth, width)
+    if (published.current.userWidth === next) return
+    published.current.userWidth = next
+    container.style.setProperty('--dsh-chat-user-width', `${next}px`)
   }, [container])
   const onCommit = useCallback((width: number): void => {
     if (container === null) return
-    localStorage.setItem(WIDTH_PREF_KEY, `${resolveContentWidth(container.offsetWidth, width)}`)
+    const columnWidth = dragColumnWidth.current > 0 ? dragColumnWidth.current : container.offsetWidth
+    localStorage.setItem(WIDTH_PREF_KEY, `${resolveContentWidth(columnWidth, width)}`)
   }, [container])
   const onEnd = useCallback((): void => {
-    if (container !== null) publishWidths(container, container.offsetWidth)
+    dragColumnWidth.current = 0
+    dragScrollport.current = null
+    dragHasEndReserve.current = false
+    if (container !== null) {
+      container.toggleAttribute('data-width-dragging', false)
+      publishWidths(container, container.offsetWidth)
+    }
   }, [container, publishWidths])
+  const scale = useCallback((): number => {
+    if (container === null || !dragHasEndReserve.current) return 2
+    return widthPerPixel(container, dragScrollport.current)
+  }, [container])
 
   if (container === null || phase !== 'active') return null
   return (['left', 'right'] as const).map(side => (
@@ -200,7 +286,7 @@ export function ConversationWidthControls({ container, phase }: ConversationWidt
       key={side}
       side={side}
       onStart={onStart}
-      scale={() => widthPerPixel(container)}
+      scale={scale}
       onDrag={onDrag}
       onCommit={onCommit}
       onEnd={onEnd}

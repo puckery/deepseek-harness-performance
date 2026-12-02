@@ -198,8 +198,9 @@
   -webkit-app-region: no-drag;
 }
 
-/* Native guest input must not consume a docking gesture's window events. */
-:global(html:has([data-dockkit-pointer])) .webview {
+/* Native guest input must not consume a docking or column-resize gesture's events. */
+:global(html[data-dockkit-pointer]) .webview,
+:global([data-dragging]) .webview {
   pointer-events: none;
 }
 

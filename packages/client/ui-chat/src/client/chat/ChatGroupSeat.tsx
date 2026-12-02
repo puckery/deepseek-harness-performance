@@ -1,5 +1,6 @@
 /** Stable process container; display policy changes visibility, never member parents. */
-import { memo, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
+import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
 import {
   IconAgentPresetOutlineRegular, IconApiOutlineRegular, IconBrowseOutlineRegular, IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular, IconCodeOutlineRegular, IconContextInjectionOutlineRegular, IconEditOutlineRegular,
@@ -17,15 +18,33 @@ import { chatRenderKey } from './render-entry.ts'
 import { processTitle, stepRunsGrouped, thinkingTitle } from './step-process.ts'
 import { useDisclosure } from './use-disclosure.ts'
 import { useProcessScroll } from './use-process-scroll.ts'
+import { ChatFlowViewportContext } from './use-chat-flow-window.ts'
 import css from './ChatGroupSeat.module.css'
 
-type SeatProps = Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'groupPart'>
+type SeatProps = Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'groupPart' | 'virtualIndex' | 'measureElement'>
 type ChatGroupSeatProps = SeatProps & {
   readonly groupKey: GroupKey
   readonly useChatGroup: ChatFlowSlotProps['useChatGroup']
   readonly useGroupHeaderAction: ChatFlowSlotProps['useGroupHeaderAction']
+  readonly virtualIndex?: number
+  readonly measureElement?: (element: HTMLElement | null) => void
 }
 const PROCESS_TITLE_MINIMUM_MS = 150
+/**
+ * Closed historical process groups above this member count mount their hidden
+ * body lazily on first reveal, preventing long agent sessions from hydrating
+ * tens of thousands of collapsed DOM nodes up front.
+ */
+const DEFER_COLLAPSED_GROUP_MEMBERS = 4
+/**
+ * Capped (400px scrollable) process groups above this member count virtualize
+ * their visible window so expanding a 200+ step agent run mounts only ~30 rows
+ * instead of tens of thousands of DOM nodes synchronously.
+ */
+const VIRTUALIZE_GROUP_MEMBERS = 32
+const VIRTUAL_MEMBER_ESTIMATE_PX = 28
+const VIRTUAL_MEMBER_OVERSCAN = 10
+const RECLAIM_COLLAPSED_DELAY_MS = 260
 
 type ProcessTitleActivity = ProcessActivity | 'thinking'
 
@@ -93,6 +112,55 @@ const GroupMembers = memo(function GroupMembers({ members, ...props }: SeatProps
     {...member.groupPart === undefined ? {} : { groupPart: member.groupPart }} />)
 })
 
+const VirtualizedGroupMembers = memo(function VirtualizedGroupMembers({ members, bodyRef, ...props }: SeatProps & {
+  readonly members: readonly NodeReference[]
+  readonly bodyRef: RefObject<HTMLDivElement | null>
+}) {
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+    count: members.length,
+    getScrollElement: useCallback(() => bodyRef.current, [bodyRef]),
+    getItemKey: useCallback((index: number) => {
+      const member = members[index]
+      return member === undefined ? index : chatRenderKey(member)
+    }, [members]),
+    estimateSize: () => VIRTUAL_MEMBER_ESTIMATE_PX,
+    overscan: VIRTUAL_MEMBER_OVERSCAN,
+    initialRect: { width: 640, height: 400 },
+    observeElementRect: (instance, notify) => observeElementRect(instance, (rect) => {
+      // Ignore transient 0px readings while the disclosure body is still unhiding
+      // so the initial 400px window stays mounted and gives the auto-height body
+      // its natural scrollHeight on the first frame.
+      if (rect.height > 0) notify(rect)
+    }),
+  })
+  const items = virtualizer.getVirtualItems()
+  const totalSize = virtualizer.getTotalSize()
+  const topPad = items[0]?.start ?? 0
+  const last = items.at(-1)
+  const bottomPad = last === undefined ? totalSize : Math.max(0, totalSize - last.end)
+  return (
+    <>
+      {topPad > 0 && <div className={css.virtualSpacer} style={{ height: topPad }} aria-hidden="true" />}
+      {items.map((item) => {
+        const member = members[item.index]
+        if (member === undefined) return null
+        return (
+          <div
+            key={item.key}
+            data-index={item.index}
+            ref={virtualizer.measureElement}
+            className={css.virtualItem}
+          >
+            <ChatNodeSeat {...props} nodeKey={member.key}
+              {...member.groupPart === undefined ? {} : { groupPart: member.groupPart }} />
+          </div>
+        )
+      })}
+      {bottomPad > 0 && <div className={css.virtualSpacer} style={{ height: bottomPad }} aria-hidden="true" />}
+    </>
+  )
+})
+
 const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatGroup, usePresentation, t, open, bodyId, toggle }: {
   readonly groupKey: GroupKey
   readonly useChatGroup: ChatFlowSlotProps['useChatGroup']
@@ -134,12 +202,26 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatG
 })
 
 /** Render a process group with local disclosure and the existing outer-Turn visibility. */
-export const ChatGroupSeat = memo(function ChatGroupSeat({ groupKey, useChatGroup, useGroupHeaderAction, ...props }: ChatGroupSeatProps) {
+export const ChatGroupSeat = memo(function ChatGroupSeat({
+  groupKey, useChatGroup, useGroupHeaderAction, virtualIndex, measureElement, ...props
+}: ChatGroupSeatProps) {
+  const viewportCtx = useContext(ChatFlowViewportContext)
   const members = useChatGroup(groupKey, group => group?.members)
   const turn = useChatGroup(groupKey, group => group?.data.turn)
   const closed = useChatGroup(groupKey, group => group?.data.closed)
   const foldCompleted = props.usePresentation(policy => policy.foldCompletedTurns)
-  const { expanded: open, setExpanded: setOpen } = useDisclosure()
+  const { expanded: rawOpen, setExpanded: setRawOpen } = useDisclosure()
+  const initiallyRemembered = viewportCtx?.openedGroups.has(groupKey) === true
+  const [restoredOpen, setRestoredOpen] = useState(initiallyRemembered)
+  const open = rawOpen || restoredOpen
+  const setOpen = useCallback((next: boolean) => {
+    setRestoredOpen(next)
+    setRawOpen(next)
+    if (viewportCtx !== null) {
+      if (next) viewportCtx.openedGroups.add(groupKey)
+      else viewportCtx.openedGroups.delete(groupKey)
+    }
+  }, [groupKey, setRawOpen, viewportCtx])
   const firstKey = members?.[0]?.key ?? ''
   const bottom = props.useChatNodeBottom(firstKey)
   const deferCollapse = bottom === true && props.deferCollapse
@@ -187,13 +269,38 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({ groupKey, useChatGrou
   const shownCap = !grouped ? false : open ? true : undefined
   const [closingCap, setClosingCap] = useState(shownCap ?? true)
   if (shownCap !== undefined && shownCap !== closingCap) setClosingCap(shownCap)
+  const collapsed = outerHidden || (grouped && !open)
+  const canDefer = closed === true
+    && turnLocation?.status === 'closed'
+    && members !== undefined
+    && members.length > DEFER_COLLAPSED_GROUP_MEMBERS
+  const [mountedMembers, setMountedMembers] = useState(() => !collapsed)
+  if (!collapsed && !mountedMembers) setMountedMembers(true)
+  useEffect(() => {
+    if (!collapsed || !canDefer || !mountedMembers) return
+    const timer = setTimeout(() => { setMountedMembers(false) }, RECLAIM_COLLAPSED_DELAY_MS)
+    return () => { clearTimeout(timer) }
+  }, [collapsed, canDefer, mountedMembers])
+  useLayoutEffect(() => {
+    if (measureElement === undefined || rootRef.current === null) return
+    measureElement(rootRef.current)
+    return () => { measureElement(null) }
+  }, [measureElement, rootRef, virtualIndex, open, outerHidden, grouped])
   if (members === undefined) return null
+  const deferMembers = collapsed && !mountedMembers && canDefer
   const capped = grouped && (!deferCompletedTurns || (shownCap ?? closingCap))
+  const virtualizeMembers = capped && open && members.length > VIRTUALIZE_GROUP_MEMBERS
+  const contentVisibility = virtualIndex !== undefined
+    ? undefined
+    : closed === true && !outerHidden && turnLocation?.status === 'closed' && bottom !== true
+      ? (open || !grouped ? 'group-open' : 'group-closed')
+      : undefined
   const classes = [css.body, !capped ? css.expandedBody : '',
     capped && edges.canScrollUp ? css.fadeTop : '', capped && edges.canScrollDown ? css.fadeBottom : '']
   return (
-    <div ref={rootRef} className={css.root} data-chat-group-key={groupKey}
+    <div ref={rootRef} className={css.root} data-index={virtualIndex} data-chat-group-key={groupKey}
       data-chat-flow-key={groupKey} data-chat-anchor-key={`group:${groupKey}`} data-chat-turn={turn}
+      data-chat-cv={contentVisibility}
       data-chat-paging-anchor={grouped && !open || undefined}
       data-step-process data-group-expanded-mode={!grouped || undefined}>
       <div ref={headerRef}>
@@ -204,7 +311,9 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({ groupKey, useChatGrou
         data-scroll-up={edges.canScrollUp || undefined} data-scroll-down={edges.canScrollDown || undefined}
         {...events}>
         <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
-          <GroupMembers {...props} members={members} />
+          {!deferMembers && (virtualizeMembers
+            ? <VirtualizedGroupMembers {...props} members={members} bodyRef={bodyRef} suppressCv />
+            : <GroupMembers {...props} members={members} suppressCv={collapsed} />)}
         </div>
       </div>
     </div>

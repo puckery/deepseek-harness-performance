@@ -164,12 +164,39 @@ function useStripScrollFades(box: RefObject<HTMLDivElement | null>, tabs: readon
       if (sides === undefined) delete element.dataset.dockkitStripScroll
       else element.dataset.dockkitStripScroll = sides
     }
+    let settleTimer: ReturnType<typeof setTimeout> | undefined
+    let deferred = false
+    const flush = (): void => {
+      if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
+      if (!deferred) return
+      deferred = false
+      apply()
+    }
+    const onResize = (): void => {
+      if (element.closest('[data-dragging], [data-window-resizing]') !== null) {
+        deferred = true
+        if (settleTimer !== undefined) clearTimeout(settleTimer)
+        settleTimer = setTimeout(flush, 60)
+        return
+      }
+      deferred = false
+      if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
+      apply()
+    }
+    const onPointerRelease = (): void => {
+      if (deferred) requestAnimationFrame(flush)
+    }
     apply()
     element.addEventListener('scroll', apply, { passive: true })
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(apply)
+    window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
+    window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(onResize)
     observer?.observe(element)
     return () => {
+      if (settleTimer !== undefined) clearTimeout(settleTimer)
       element.removeEventListener('scroll', apply)
+      window.removeEventListener('pointerup', onPointerRelease, true)
+      window.removeEventListener('pointercancel', onPointerRelease, true)
       observer?.disconnect()
     }
   }, [box, tabs])

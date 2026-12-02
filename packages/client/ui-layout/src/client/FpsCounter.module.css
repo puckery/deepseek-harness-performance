@@ -1,0 +1,50 @@
+/* Fixed bottom-right frame rate badge; strict containment isolates 4Hz text updates from the app layout. */
+.badge {
+  position: fixed;
+  right: 10px;
+  bottom: 8px;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 124px;
+  height: 22px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)) 82%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  contain: strict;
+  -webkit-app-region: no-drag;
+}
+
+.dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+}
+
+.badge[data-fps-tier='warn'] .dot {
+  background: var(--dsw-alias-state-warn-primary, #f59e0b);
+}
+
+.badge[data-fps-tier='low'] .dot {
+  background: var(--dsw-alias-state-error-primary, #ef4444);
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
