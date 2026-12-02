@@ -12,6 +12,11 @@
   flex-direction: column;
   min-height: 0;
   flex: 1 1 auto;
+  /* Stop --dsh-chat-end-inset and --dsh-session-panel-reserve-room inheritance
+     before the transcript tree: only the scrollport, width handles, and sibling
+     aside layer consume them. */
+  --dsh-chat-end-inset: 0px;
+  --dsh-session-panel-reserve-room: 0px;
 
   overflow-x: visible;
   overflow-y: clip;
@@ -157,9 +162,11 @@
   contain-intrinsic-block-size: auto 44px;
 }
 
-/* Process-group rows never consume --dsh-chat-content-width; halting its
-   inheritance during width drags avoids restyling open group subtrees. */
-:global([data-width-dragging]) .flowItem[data-chat-flow-kind="turn-process"] {
+/* Chrome and process rows never consume --dsh-chat-content-width; halting its
+   inheritance stops column-width updates from restyling their button/SVG subtrees. */
+.flowItem[data-chat-flow-kind="turn-process"],
+.flowItem[data-chat-flow-kind="turn-tail"],
+.flowItem[data-chat-flow-kind="turn-trigger"] {
   --dsh-chat-content-width: 0px;
 }
 

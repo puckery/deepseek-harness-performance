@@ -1,5 +1,8 @@
 .root {
   min-width: 0;
+  /* Process groups never consume --dsh-chat-content-width; halting inheritance
+     stops column-width updates from restyling nested tool/reasoning subtrees. */
+  --dsh-chat-content-width: 0px;
 }
 
 :global([data-chat-large-flow]) .root[data-chat-cv="group-closed"]:not([hidden]):not([data-chat-motion]),
@@ -16,10 +19,6 @@
   content-visibility: auto;
   overflow-clip-margin: 8px;
   contain-intrinsic-block-size: auto 240px;
-}
-
-:global([data-width-dragging]) .root {
-  --dsh-chat-content-width: 0px;
 }
 
 .title {

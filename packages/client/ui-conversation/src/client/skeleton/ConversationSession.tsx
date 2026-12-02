@@ -131,11 +131,16 @@ export function ConversationSessionHeader({
     // A transition keeps React 19 from rendering the fold inside this delivery together with synchronous updates
     // from other observers, where the resized row would leave a ResizeObserver notification undelivered.
     // During active sash drags or window resizes, coalesce updates to settle so every drag frame stays free of React work.
+    const interactiveSelector = '[data-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide]'
     let settleTimer: ReturnType<typeof setTimeout> | null = null
     let pendingLimit: number | null = null
     const flush = (): void => {
       if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
       if (pendingLimit === null) return
+      if (row.closest(interactiveSelector) !== null) {
+        settleTimer = setTimeout(flush, 80)
+        return
+      }
       const next = pendingLimit
       pendingLimit = null
       startTransition(() => { setVisibleViewLimit(next) })
@@ -148,10 +153,10 @@ export function ConversationSessionHeader({
         }
       }
       if (nextLimit === null) return
-      if (row.closest('[data-dragging], [data-window-resizing]') !== null) {
+      if (row.closest(interactiveSelector) !== null) {
         pendingLimit = nextLimit
         if (settleTimer !== null) clearTimeout(settleTimer)
-        settleTimer = setTimeout(flush, 60)
+        settleTimer = setTimeout(flush, 80)
         return
       }
       pendingLimit = null

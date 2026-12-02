@@ -260,4 +260,93 @@ describe('SessionPanelState visibility', () => {
     expect(state.dockable.getSnapshot().has(B)).toBe(false)
     expect(state.visibility.getSnapshot().overlay).toBe(B)
   })
+
+  it('defers dock-probe updates while an ancestor is sliding and cancels pending timers on settle or detach', () => {
+    vi.useFakeTimers()
+    let now = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    let rawCallback: ResizeObserverCallback | undefined
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { rawCallback = callback }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    })
+    const host = document.createElement('div')
+    host.setAttribute('data-sidebar-slide', 'collapse')
+    document.body.append(host)
+    try {
+      const state = new SessionPanelState()
+      const probe = document.createElement('span')
+      host.append(probe)
+      const ref = state.createProbeRef(A, 'p-slide')
+      ref(probe)
+      const deliver = (width?: number): void => {
+        const entry: ResizeObserverEntry = {
+          target: probe,
+          contentRect: {
+            width: width ?? 0,
+            height: 0,
+            top: 0,
+            left: 0,
+            bottom: 0,
+            right: width ?? 0,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          },
+          borderBoxSize: [],
+          contentBoxSize: [],
+          devicePixelContentBoxSize: [],
+        }
+        rawCallback?.(width === undefined ? [] : [entry], {} as ResizeObserver)
+      }
+      // Empty ResizeObserver delivery is ignored cleanly.
+      deliver()
+      expect(state.dockable.getSnapshot().get(A)).toBe(false)
+
+      // Deliveries during an active slide defer and replace pending timers.
+      deliver(1)
+      deliver(0)
+      deliver(1)
+      expect(state.dockable.getSnapshot().get(A)).toBe(false)
+
+      // Timer firing while still sliding reschedules without publishing early.
+      now += 80
+      vi.advanceTimersByTime(80)
+      expect(state.dockable.getSnapshot().get(A)).toBe(false)
+
+      // Once the slide ends, the next settle tick publishes the latest width.
+      host.removeAttribute('data-sidebar-slide')
+      now += 80
+      vi.advanceTimersByTime(80)
+      expect(state.dockable.getSnapshot().get(A)).toBe(true)
+
+      // Within the post-slide grace window, deliveries still coalesce off the synchronous path.
+      deliver(0)
+      expect(state.dockable.getSnapshot().get(A)).toBe(true)
+      now += 80
+      vi.advanceTimersByTime(80)
+      expect(state.dockable.getSnapshot().get(A)).toBe(false)
+
+      // An immediate delivery after the grace window clears any armed timer.
+      host.setAttribute('data-sidebar-slide', 'expand')
+      deliver(1)
+      host.removeAttribute('data-sidebar-slide')
+      now += 400
+      deliver(1)
+      expect(state.dockable.getSnapshot().get(A)).toBe(true)
+
+      // Detaching while a settle timer is pending cancels it cleanly.
+      host.setAttribute('data-sidebar-slide', 'collapse')
+      deliver(0)
+      ref(null)
+      vi.advanceTimersByTime(200)
+      expect(state.dockable.getSnapshot().has(A)).toBe(false)
+    } finally {
+      host.remove()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    }
+  })
 })

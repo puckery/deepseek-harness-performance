@@ -145,14 +145,40 @@ export class SessionPanelState {
 
   private attach(sessionId: SessionId, probe: string, element: HTMLElement): () => void {
     this.report(sessionId, probe, false)
+    const interactiveSelector = '[data-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide]'
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let pendingDockable = false
+    let postInteractiveUntil = 0
+    const flushPending = (): void => {
+      settleTimer = null
+      if (element.closest(interactiveSelector) !== null) {
+        postInteractiveUntil = performance.now() + 260
+        settleTimer = setTimeout(flushPending, 80)
+        return
+      }
+      this.report(sessionId, probe, pendingDockable)
+    }
     const measure: ResizeObserverCallback = (entries) => {
-      for (const entry of entries) this.report(sessionId, probe, entry.contentRect.width >= 1)
+      const last = entries.at(-1)
+      if (last === undefined) return
+      const next = last.contentRect.width >= 1
+      const interactive = element.closest(interactiveSelector) !== null
+      if (interactive) postInteractiveUntil = performance.now() + 260
+      if (interactive || performance.now() < postInteractiveUntil) {
+        pendingDockable = next
+        if (settleTimer !== null) clearTimeout(settleTimer)
+        settleTimer = setTimeout(flushPending, 80)
+        return
+      }
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      this.report(sessionId, probe, next)
     }
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
     observer?.observe(element)
     const detach = (): void => {
       // The ref callback and dispose may both detach; the first one withdraws the probe.
       if (!this.detachers.delete(detach)) return
+      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
       observer?.disconnect()
       this.report(sessionId, probe, null)
     }

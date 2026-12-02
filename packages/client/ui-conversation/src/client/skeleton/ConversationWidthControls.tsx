@@ -188,17 +188,30 @@ export function ConversationWidthControls({ container, phase }: ConversationWidt
   useLayoutEffect(() => {
     if (container === null) return
     published.current = { column: null, userWidth: null }
+    const interactiveSelector = '[data-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide]'
     let lastResizeAt = 0
     let rapidCount = 0
     let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let settleFrame: number | null = null
     let pendingColumn: number | null = null
-    const flushPending = (): void => {
+    const cancelSettle = (): void => {
       if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      if (settleFrame !== null) { cancelAnimationFrame(settleFrame); settleFrame = null }
+    }
+    const flushPending = (): void => {
+      cancelSettle()
       if (pendingColumn === null) return
+      if (container.closest(interactiveSelector) !== null) {
+        settleTimer = setTimeout(flushPending, 50)
+        return
+      }
       const finalColumn = pendingColumn
       pendingColumn = null
       rapidCount = 0
-      publishWidths(container, finalColumn)
+      settleFrame = requestAnimationFrame(() => {
+        settleFrame = null
+        publishWidths(container, finalColumn)
+      })
     }
     const observer = new ResizeObserver((entries) => {
       let nextColumn: number | null = null
@@ -209,19 +222,19 @@ export function ConversationWidthControls({ container, phase }: ConversationWidt
       const now = performance.now()
       rapidCount = lastResizeAt > 0 && now - lastResizeAt <= 160 ? rapidCount + 1 : 0
       lastResizeAt = now
-      const interactiveResize = container.closest('[data-dragging], [data-window-resizing]') !== null
+      const interactiveResize = container.closest(interactiveSelector) !== null
       // During continuous OS window/sidebar resize bursts, hold the inherited
       // --dsh-chat-content-width steady so every pixel does not restyle and
       // reflow the transcript; .column's width:100% still shrinks naturally
-      // and the exact adaptive width commits as soon as the gesture releases/settles.
+      // and the exact adaptive width commits once the gesture settles.
       if (interactiveResize || rapidCount >= 2) {
         pendingColumn = nextColumn
-        if (settleTimer !== null) clearTimeout(settleTimer)
-        settleTimer = setTimeout(flushPending, 60)
+        cancelSettle()
+        settleTimer = setTimeout(flushPending, 50)
         return
       }
       pendingColumn = null
-      if (settleTimer !== null) { clearTimeout(settleTimer); settleTimer = null }
+      cancelSettle()
       publishWidths(container, nextColumn)
     })
     const onPointerRelease = (): void => {
@@ -235,7 +248,7 @@ export function ConversationWidthControls({ container, phase }: ConversationWidt
       observer.disconnect()
       window.removeEventListener('pointerup', onPointerRelease, true)
       window.removeEventListener('pointercancel', onPointerRelease, true)
-      if (settleTimer !== null) clearTimeout(settleTimer)
+      cancelSettle()
     }
   }, [container, publishWidths])
 

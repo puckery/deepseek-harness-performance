@@ -81,32 +81,23 @@
   margin-top: 6px;
 }
 
-:global([data-windows-titlebar]) .collapsed .panelList,
-:global([data-windows-titlebar]) .collapsed .regionArea,
+:global([data-windows-titlebar]) .scrollRegion {
+  container-type: size;
+}
+
+:global([data-windows-titlebar]) .collapsed .scrollRegion,
 :global([data-windows-titlebar]) .collapsed .footArea {
-  display: none;
+  content-visibility: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+:global([data-windows-titlebar]) .wide {
+  animation: none;
 }
 
 :global(html[data-windows-titlebar][data-windows-sidebar-collapsed]) {
   --dsh-windows-menu-start: 84px;
-}
-
-@keyframes sidebar-content-reveal {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-/* Pure compositor opacity reveal for non-fixed sidebar content when expanding,
-   scoped strictly to .sidebarCol[data-sidebar-reveal] so .centerCol is never invalidated. */
-:global([data-sidebar-reveal]) .root .newSessionRow,
-:global([data-sidebar-reveal]) .root .panelList,
-:global([data-sidebar-reveal]) .root .regionArea,
-:global([data-sidebar-reveal]) .root .footArea {
-  animation: sidebar-content-reveal 120ms ease-out both;
 }
 
 :global([data-windows-titlebar]) .collapsed .newSession {
@@ -121,7 +112,10 @@
 }
 
 :global([data-windows-titlebar]) .railIn .iconButton,
-:global([data-windows-titlebar]) .railIn .newSession {
+:global([data-windows-titlebar]) .railIn .newSession,
+:global([data-windows-titlebar]) .railIn .panelList,
+:global([data-windows-titlebar]) .railIn .regionArea,
+:global([data-windows-titlebar]) .railIn .footArea {
   animation: none;
 }
 

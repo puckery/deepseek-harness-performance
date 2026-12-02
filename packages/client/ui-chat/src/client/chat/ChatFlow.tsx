@@ -1,6 +1,6 @@
 /** Ordered Chat rows, local echoes, and running status share the flow slot's parent. */
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
+import { measureElement as defaultMeasureElement, observeElementOffset, observeElementRect, useVirtualizer } from '@tanstack/react-virtual'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RenderEntry } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -22,6 +22,7 @@ const TAIL_PIN_COUNT = 4
 /** Overscan rows above and below the scrollport (~1.5 viewports of smooth buffer). */
 const VIRTUAL_FLOW_OVERSCAN = 6
 const INITIAL_VIRTUAL_RECT = { width: 760, height: 700 } as const
+const INTERACTIVE_RESIZE_SELECTOR = '[data-dragging], [data-width-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide]'
 
 /** A local submission echo, or a Host-pending steering item without a local submission. */
 type PendingInput = ChatFlowSlotProps['pendingInputs'][number]
@@ -128,22 +129,127 @@ export const ChatFlow = memo(function ChatFlow({
     if (entry === undefined) return 64
     return estimateEntryHeight(entry, nodeStoreRef.current)
   }, [])
+  const deferredMeasureElementsRef = useRef<Set<HTMLElement>>(new Set())
+  const deferredMeasureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deferredMeasureFrameRef = useRef<number | null>(null)
+  const cancelDeferredMeasure = useCallback((): void => {
+    if (deferredMeasureTimerRef.current !== null) {
+      clearTimeout(deferredMeasureTimerRef.current)
+      deferredMeasureTimerRef.current = null
+    }
+    if (deferredMeasureFrameRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(deferredMeasureFrameRef.current)
+      deferredMeasureFrameRef.current = null
+    }
+  }, [])
+  useEffect(() => () => {
+    cancelDeferredMeasure()
+    deferredMeasureElementsRef.current.clear()
+  }, [cancelDeferredMeasure])
+  const scheduleDeferredMeasure = useCallback((): void => {
+    cancelDeferredMeasure()
+    deferredMeasureTimerRef.current = setTimeout(() => {
+      deferredMeasureTimerRef.current = null
+      const instance = virtualizerRef.current
+      if (instance.scrollElement?.closest(INTERACTIVE_RESIZE_SELECTOR) !== null) {
+        scheduleDeferredMeasure()
+        return
+      }
+      const flush = (): void => {
+        deferredMeasureFrameRef.current = null
+        const pending = [...deferredMeasureElementsRef.current]
+        deferredMeasureElementsRef.current.clear()
+        for (const el of pending) {
+          if (el.isConnected) virtualizerRef.current.measureElement(el)
+        }
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        deferredMeasureFrameRef.current = requestAnimationFrame(() => {
+          deferredMeasureFrameRef.current = requestAnimationFrame(flush)
+        })
+      } else {
+        flush()
+      }
+    }, 100)
+  }, [cancelDeferredMeasure])
+
   const virtualizer = useVirtualizer<HTMLElement, HTMLElement>({
     count: virtualize ? virtualizableCount : 0,
     enabled: virtualize,
     getScrollElement,
     getItemKey,
     estimateSize,
-    observeElementRect: (instance, cb) => observeElementRect(instance, (rect) => {
-      if (rect.height > 0) cb(rect)
-    }),
+    measureElement: (element, entry, instance) => {
+      if (entry !== undefined && instance.scrollElement?.closest(INTERACTIVE_RESIZE_SELECTOR) !== null) {
+        const index = instance.indexFromElement(element)
+        const cached = instance.itemSizeCache.get(instance.options.getItemKey(index))
+        if (cached !== undefined) {
+          deferredMeasureElementsRef.current.add(element)
+          scheduleDeferredMeasure()
+          return cached
+        }
+      }
+      return defaultMeasureElement(element, entry, instance)
+    },
+    observeElementRect: (instance, cb) => {
+      let lastHeight = -1
+      return observeElementRect(instance, (rect) => {
+        if (rect.height > 0 && rect.height !== lastHeight) {
+          lastHeight = rect.height
+          cb(rect)
+        }
+      })
+    },
+    observeElementOffset: (instance, cb) => {
+      let initialized = false
+      let settleTimer: ReturnType<typeof setTimeout> | null = null
+      let pendingOffset: number | null = null
+      const flush = (): void => {
+        settleTimer = null
+        if (pendingOffset === null) return
+        if (instance.scrollElement?.closest(INTERACTIVE_RESIZE_SELECTOR) !== null) {
+          settleTimer = setTimeout(flush, 80)
+          return
+        }
+        const next = pendingOffset
+        pendingOffset = null
+        cb(next, false)
+      }
+      const stop = observeElementOffset(instance, (offset, isScrolling) => {
+        if (initialized && instance.scrollElement?.closest(INTERACTIVE_RESIZE_SELECTOR) !== null) {
+          pendingOffset = offset
+          if (settleTimer !== null) clearTimeout(settleTimer)
+          settleTimer = setTimeout(flush, 80)
+          return
+        }
+        initialized = true
+        if (settleTimer !== null) {
+          clearTimeout(settleTimer)
+          settleTimer = null
+        }
+        pendingOffset = null
+        cb(offset, isScrolling)
+      })
+      return () => {
+        if (settleTimer !== null) {
+          clearTimeout(settleTimer)
+          settleTimer = null
+        }
+        stop?.()
+      }
+    },
     overscan: VIRTUAL_FLOW_OVERSCAN,
     scrollMargin,
     gap: 4,
     initialRect: INITIAL_VIRTUAL_RECT,
   })
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
-    item.start < (instance.scrollOffset ?? 0)
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    const scroller = instance.scrollElement
+    if (scroller?.closest(INTERACTIVE_RESIZE_SELECTOR) !== null) {
+      return false
+    }
+    return item.start < (instance.scrollOffset ?? 0)
+  }
 
   const measureElement = virtualizer.measureElement
 

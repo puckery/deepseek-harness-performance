@@ -1679,3 +1679,97 @@ describe('fileTab', () => {
     expect(fileTab(asTab('t1'), 'dsh-resource://file/session/s/x', 'x').kind).toBe('file')
   })
 })
+
+describe('useStripScrollFades interactive deferral and custom trigger props', () => {
+  it('defers strip scroll-fade measurement during rightbar slides and cleans up timers on settle or unmount', () => {
+    vi.useFakeTimers()
+    const observers: Array<{ target: Element | null; fire: () => void }> = []
+    class FakeResizeObserver implements ResizeObserver {
+      target: Element | null = null
+      constructor(private readonly callback: ResizeObserverCallback) {
+        observers.push(this)
+      }
+
+      observe(target: Element): void { this.target = target }
+      unobserve(): void {}
+      disconnect(): void {}
+      fire(): void { this.callback([], this) }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    const rafQueue: FrameRequestCallback[] = []
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const flushRaf = (): void => {
+      while (rafQueue.length > 0) rafQueue.shift()?.(0)
+    }
+
+    const controller = seededController()
+    controller.setExpanded(true)
+    controller.openContent({ contentId: 'dsh-resource://file/session/s/b.txt', title: 'b.txt', kind: 'file' })
+    const triggerTabs: Array<{ id: string; tabIndex: number | undefined }> = []
+    const host = document.createElement('div')
+    host.setAttribute('data-sidebar-right-opening', '')
+    document.body.append(host)
+    try {
+      const { unmount } = render(
+        <DockSurface
+          state={controller.getSnapshot().state}
+          canSplit
+          intents={controller}
+          labels={TEST_LABELS}
+          renderTab={tab => <p>{tab.contentId}</p>}
+          getTabTriggerProps={(tab, _paneId, base) => {
+            triggerTabs.push({ id: tab.id, tabIndex: base?.tabIndex })
+            return { onKeyDown: base?.onKeyDown, tabIndex: base?.tabIndex }
+          }}
+        />,
+        { container: host },
+      )
+      expect(triggerTabs.some(entry => entry.tabIndex === 0)).toBe(true)
+      expect(triggerTabs.some(entry => entry.tabIndex === -1)).toBe(true)
+
+      const stripTabs = host.querySelector<HTMLElement>('[data-dockkit-strip-tabs]')!
+      const stripObserver = observers.find(entry => entry.target === stripTabs)!
+      Object.defineProperty(stripTabs, 'scrollWidth', { value: 300, configurable: true })
+      Object.defineProperty(stripTabs, 'clientWidth', { value: 120, configurable: true })
+      Object.defineProperty(stripTabs, 'scrollLeft', { value: 0, configurable: true, writable: true })
+
+      // Initial mount inside [data-sidebar-right-opening] defers reading hiddenSides.
+      expect(stripTabs.dataset.dockkitStripScroll).toBeUndefined()
+
+      // Resizing again while sliding replaces the armed timer.
+      stripObserver.fire()
+      // Firing the timer while still sliding reschedules rather than reading mid-slide.
+      vi.advanceTimersByTime(80)
+      expect(stripTabs.dataset.dockkitStripScroll).toBeUndefined()
+
+      // Releasing the pointer after the slide ends flushes via rAF.
+      host.removeAttribute('data-sidebar-right-opening')
+      window.dispatchEvent(new Event('pointerup'))
+      flushRaf()
+      expect(stripTabs.dataset.dockkitStripScroll).toBe('end')
+
+      // Pointerup queued when a subsequent non-slide resize already flushed is a no-op.
+      host.setAttribute('data-rightbar-slide', 'open')
+      stripObserver.fire()
+      window.dispatchEvent(new Event('pointerup'))
+      host.removeAttribute('data-rightbar-slide')
+      stripObserver.fire()
+      flushRaf()
+      expect(stripTabs.dataset.dockkitStripScroll).toBe('end')
+
+      // Unmounting while a slide timer is armed clears the timer cleanly.
+      host.setAttribute('data-rightbar-slide', 'close')
+      stripObserver.fire()
+      unmount()
+      vi.advanceTimersByTime(160)
+    } finally {
+      host.remove()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    }
+  })
+})

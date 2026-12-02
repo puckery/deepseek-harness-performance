@@ -267,13 +267,50 @@ export function AppFrame({
   // the Windows caption row; neither platform keeps an icon rail.
   const darwin = document.documentElement.dataset.platform === 'darwin'
   const collapsedWidth = drawer || darwin || windowsTitlebar ? 0 : SIDEBAR_COLLAPSED
+  // Compositor-first rightbar open: while an animated rightbar slides in over
+  // the frame's right edge, hold the grid track at 0px until its GPU transform
+  // transition lands so Frame 0 never combines panel reveal with center reflow
+  // and rapid open/close toggles never thrash-reflow the transcript. Closing
+  // releases the track immediately so the expanded center paints behind the
+  // sliding-out panel with no blank gap.
+  const [settledRightbarTrack, setSettledRightbarTrack] = useState(layoutInfo.rightbarTrack)
+  const immediateRightbarTrack = !layoutInfo.rightbarTrack
+    || layoutInfo.rightbarInstant
+    || layoutInfo.rightbarFullscreen
+    || drawer
+  if (immediateRightbarTrack && settledRightbarTrack !== layoutInfo.rightbarTrack) {
+    setSettledRightbarTrack(layoutInfo.rightbarTrack)
+  }
+  const effectiveRightbarTrack = immediateRightbarTrack ? layoutInfo.rightbarTrack : settledRightbarTrack
+  useLayoutEffect(() => {
+    if (!layoutInfo.rightbarTrack || effectiveRightbarTrack) return
+    let disposed = false
+    const commitWhenLanded = (): void => {
+      if (disposed) return
+      const col = rightbarColRef.current
+      const entering = typeof col?.getAnimations === 'function'
+        ? col.getAnimations({ subtree: true }).filter(animation =>
+          'transitionProperty' in animation
+          && animation.transitionProperty === 'transform'
+          && animation.playState !== 'finished'
+          && animation.playState !== 'idle')
+        : []
+      if (entering.length === 0) {
+        setSettledRightbarTrack(true)
+        return
+      }
+      void Promise.allSettled(entering.map(animation => animation.finished)).then(commitWhenLanded)
+    }
+    commitWhenLanded()
+    return () => { disposed = true }
+  }, [layoutInfo.rightbarTrack, effectiveRightbarTrack])
   // Opening on a narrow frame collapses the left sidebar. Eligibility must
   // include that space before the occupant's first shown report arrives.
   const normal = computeColumns(
     viewport, !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference, rightbarPreference, collapsedWidth, centeredSidebar,
   )
   const cols = computeColumns(
-    viewport, drawer ? 0 : sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth, centeredSidebar,
+    viewport, drawer ? 0 : sidebarPreference, effectiveRightbarTrack ? rightbarPreference : 0, collapsedWidth, centeredSidebar,
   )
   const colsRef = useRef(cols)
   colsRef.current = cols
@@ -378,7 +415,7 @@ export function AppFrame({
       if (event.target === frame && event.propertyName === 'grid-template-columns') settle()
     }
     frame.addEventListener('transitionend', onTransitionEnd)
-    const timer = setTimeout(settle, sidebarSlide !== null ? 200 : rightbarSlide !== null ? 320 : 600)
+    const timer = setTimeout(settle, sidebarSlide !== null ? 200 : rightbarSlide !== null ? 380 : 600)
     return () => {
       frame.removeEventListener('transitionend', onTransitionEnd)
       clearTimeout(timer)
@@ -732,7 +769,9 @@ export function AppFrame({
   const sidebarWidth = drawer
     ? Math.min(layoutInfo.sidebar || SIDEBAR_DEFAULT, Math.max(0, viewport - 48))
     : cols.sidebar
-  const sidebarAnimating = animateTracks && !dragging
+  // Pure rightbar slides do not move the left sidebar column; keep `animating`
+  // stable so opening/closing the right panel skips left-sidebar rerenders.
+  const sidebarAnimating = animateTracks && !dragging && activeRightbarSlide === null
   const sidebar = useMemo(() => renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
     width: sidebarWidth,
@@ -780,7 +819,6 @@ export function AppFrame({
       {drawer && <div className={css.drawerMask} data-sidebar-mask aria-hidden="true"
         onClick={drawerOpen ? () => { actions.toggleSidebar() } : undefined} />}
       <div ref={sidebarColRef} className={css.sidebarCol}
-        data-sidebar-reveal={activeSidebarSlide === 'expand' || undefined}
         style={drawer ? { width: sidebarWidth } : undefined}
         {...inertProps(drawer && sidebarCollapsed)}>
         {sidebar}

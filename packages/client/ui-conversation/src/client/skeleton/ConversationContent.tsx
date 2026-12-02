@@ -61,13 +61,65 @@ export function ConversationContent(props: ConversationContentProps) {
     const content = scroller.closest<HTMLElement>('[data-conversation-content]')
     /* v8 ignore next -- the scroll body renders only inside the Conversation body. */
     if (content === null) return
+    const interactiveSelector = '[data-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide]'
     let composerHeight: number | undefined
     let viewportHeight: number | undefined
     let width: number | undefined
     let lastWidthTickAt = 0
     let rapidWidthCount = 0
+    let postInteractiveUntil = 0
     let widthSettleTimer: ReturnType<typeof setTimeout> | null = null
+    let settleFrame: number | null = null
+    const cancelSettle = (): void => {
+      if (widthSettleTimer !== null) { clearTimeout(widthSettleTimer); widthSettleTimer = null }
+      if (settleFrame !== null) { cancelAnimationFrame(settleFrame); settleFrame = null }
+    }
+    const scheduleSettle = (): void => {
+      cancelSettle()
+      widthSettleTimer = setTimeout(() => {
+        widthSettleTimer = null
+        if (content.closest(interactiveSelector) !== null) {
+          postInteractiveUntil = performance.now() + 260
+          scheduleSettle()
+          return
+        }
+        rapidWidthCount = 0
+        // Read dimensions while layout is clean (before any rAF style writes) and
+        // commit inline custom properties inside the next animation frame.
+        const nextComposer = seat.offsetHeight
+        const nextHeight = scroller.clientHeight
+        const nextWidth = scroller.clientWidth
+        settleFrame = requestAnimationFrame(() => {
+          settleFrame = null
+          if (nextComposer !== composerHeight) {
+            composerHeight = nextComposer
+            scroller.style.setProperty('--dsh-composer-height', `${nextComposer}px`)
+          }
+          if (nextHeight !== viewportHeight) {
+            viewportHeight = nextHeight
+            scroller.style.setProperty('--dsh-conversation-viewport-height', `${nextHeight}px`)
+          }
+          if (nextWidth !== width) {
+            width = nextWidth
+            content.style.setProperty('--dsh-conversation-viewport-width', `${nextWidth}px`)
+          }
+        })
+      }, 50)
+    }
     seatObserver.current = new ResizeObserver(() => {
+      const interactiveResize = content.closest(interactiveSelector) !== null
+      if (interactiveResize) postInteractiveUntil = performance.now() + 260
+      // Once initial dimensions are published, skip synchronous DOM reads during
+      // active drags, sidebar slides, and their post-slide settle window (when no
+      // end-reserve depends on live width) so the observer never forces a mid-frame
+      // style/layout pass.
+      if ((interactiveResize || performance.now() < postInteractiveUntil)
+        && composerHeight !== undefined
+        && viewportHeight !== undefined
+        && content.style.getPropertyValue('--dsh-chat-end-reserve') === '') {
+        scheduleSettle()
+        return
+      }
       // Batch every layout read before mutating inline custom properties so
       // ResizeObserver callbacks never force synchronous intermediate layouts.
       const nextComposer = seat.offsetHeight
@@ -90,29 +142,21 @@ export function ConversationContent(props: ConversationContentProps) {
       const now = performance.now()
       rapidWidthCount = lastWidthTickAt > 0 && now - lastWidthTickAt <= 160 ? rapidWidthCount + 1 : 0
       lastWidthTickAt = now
-      const interactiveResize = content.closest('[data-dragging], [data-window-resizing]') !== null
       // During rapid OS window / sidebar resize bursts without an active end reserve,
       // defer --dsh-conversation-viewport-width to settle so we don't schedule a
       // style recalculation on [data-conversation-content] every frame.
       if ((interactiveResize || rapidWidthCount >= 2) && content.style.getPropertyValue('--dsh-chat-end-reserve') === '') {
-        const finalWidth = nextWidth
-        if (widthSettleTimer !== null) clearTimeout(widthSettleTimer)
-        widthSettleTimer = setTimeout(() => {
-          widthSettleTimer = null
-          rapidWidthCount = 0
-          width = finalWidth
-          content.style.setProperty('--dsh-conversation-viewport-width', `${finalWidth}px`)
-        }, 120)
+        scheduleSettle()
         return
       }
-      if (widthSettleTimer !== null) { clearTimeout(widthSettleTimer); widthSettleTimer = null }
+      cancelSettle()
       width = nextWidth
       content.style.setProperty('--dsh-conversation-viewport-width', `${nextWidth}px`)
     })
     const observer = seatObserver.current
     const originalDisconnect = observer.disconnect.bind(observer)
     observer.disconnect = () => {
-      if (widthSettleTimer !== null) { clearTimeout(widthSettleTimer); widthSettleTimer = null }
+      cancelSettle()
       originalDisconnect()
     }
     seatObserver.current.observe(seat)

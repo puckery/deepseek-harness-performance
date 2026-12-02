@@ -164,19 +164,27 @@ function useStripScrollFades(box: RefObject<HTMLDivElement | null>, tabs: readon
       if (sides === undefined) delete element.dataset.dockkitStripScroll
       else element.dataset.dockkitStripScroll = sides
     }
+    const interactiveSelector = '[data-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide], [data-sidebar-right-opening]'
     let settleTimer: ReturnType<typeof setTimeout> | undefined
     let deferred = false
     const flush = (): void => {
       if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
       if (!deferred) return
+      if (element.closest(interactiveSelector) !== null) {
+        settleTimer = setTimeout(flush, 80)
+        return
+      }
       deferred = false
       apply()
     }
+    const deferApply = (): void => {
+      deferred = true
+      if (settleTimer !== undefined) clearTimeout(settleTimer)
+      settleTimer = setTimeout(flush, 80)
+    }
     const onResize = (): void => {
-      if (element.closest('[data-dragging], [data-window-resizing]') !== null) {
-        deferred = true
-        if (settleTimer !== undefined) clearTimeout(settleTimer)
-        settleTimer = setTimeout(flush, 60)
+      if (element.closest(interactiveSelector) !== null) {
+        deferApply()
         return
       }
       deferred = false
@@ -186,7 +194,8 @@ function useStripScrollFades(box: RefObject<HTMLDivElement | null>, tabs: readon
     const onPointerRelease = (): void => {
       if (deferred) requestAnimationFrame(flush)
     }
-    apply()
+    if (element.closest(interactiveSelector) !== null) deferApply()
+    else apply()
     element.addEventListener('scroll', apply, { passive: true })
     window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
     window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })

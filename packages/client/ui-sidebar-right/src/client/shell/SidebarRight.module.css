@@ -67,29 +67,65 @@
 }
 
 /* Only docked Grid items slide. Their common ancestor remains untransformed
-   and without a stacking context, so fixed floating children escape. */
-.panel :global([data-dockkit-host='dock']),
+   and without a stacking context, so fixed floating children escape. Dock hosts
+   use non-inherited content-visibility on their pane body (plus visibility on
+   their strip) instead of inherited visibility on the whole dock cell, so
+   toggling a panel holding thousands of highlighted code tokens never triggers
+   an inherited style recalc across every span. */
+.panel :global([data-dockkit-host='dock']) {
+  transform: translateX(var(--dsh-sidebar-width));
+  transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.panel :global([data-dockkit-host='dock']) :global([data-dockkit-strip]),
 .panel :global([data-dockkit-empty]),
 .panel :global([data-dockkit-divider]) {
-  transform: translateX(var(--dsh-sidebar-width));
   visibility: hidden;
   transition:
     transform var(--ds-transition-duration-slow) var(--ds-ease-in-out),
     visibility 0s linear var(--ds-transition-duration-slow);
 }
 
+.panel :global([data-dockkit-empty]),
+.panel :global([data-dockkit-divider]) {
+  transform: translateX(var(--dsh-sidebar-width));
+}
+
+.panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']) :global([data-dockkit-pane]) {
+  pointer-events: none;
+}
+
+.panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']) :global([data-dockkit-pane-body]) {
+  content-visibility: hidden;
+  transition: content-visibility 0s linear var(--ds-transition-duration-slow) allow-discrete;
+}
+
 .panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),
 .panel[data-sidebar-right-open] :global([data-dockkit-empty]),
 .panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
   transform: none;
-  visibility: visible;
   transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
+.panel[data-sidebar-right-open] :global([data-dockkit-host='dock']) :global([data-dockkit-strip]),
+.panel[data-sidebar-right-open] :global([data-dockkit-empty]),
+.panel[data-sidebar-right-open] :global([data-dockkit-divider]) {
+  visibility: visible;
+}
+
+.panel[data-sidebar-right-open] :global([data-dockkit-host='dock']) :global([data-dockkit-pane-body]) {
+  content-visibility: visible;
+  transition: none;
+}
+
 :global([data-window-resizing]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']),
+:global([data-window-resizing]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']) :global([data-dockkit-strip]),
+:global([data-window-resizing]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']) :global([data-dockkit-pane-body]),
 :global([data-window-resizing]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-empty]),
 :global([data-window-resizing]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-divider]),
 :global([data-dragging]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']),
+:global([data-dragging]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']) :global([data-dockkit-strip]),
+:global([data-dragging]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']) :global([data-dockkit-pane-body]),
 :global([data-dragging]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-empty]),
 :global([data-dragging]) .panel:not([data-sidebar-right-open]) :global([data-dockkit-divider]) {
   transition: none;
@@ -161,6 +197,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .panel :global([data-dockkit-host='dock']),
+  .panel :global([data-dockkit-host='dock']) :global([data-dockkit-strip]),
+  .panel:not([data-sidebar-right-open]) :global([data-dockkit-host='dock']) :global([data-dockkit-pane-body]),
   .panel :global([data-dockkit-empty]),
   .panel :global([data-dockkit-divider]),
   .panel[data-sidebar-right-open] :global([data-dockkit-host='dock']),

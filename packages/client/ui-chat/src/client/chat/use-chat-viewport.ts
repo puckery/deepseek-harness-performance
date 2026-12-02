@@ -101,6 +101,10 @@ export class ChatViewport {
   private scrollingTimer: ReturnType<typeof setTimeout> | null = null
   /** Debounce timer coalescing non-tail ResizeObserver callbacks during active drags/resizes. */
   private resizeSettleTimer: ReturnType<typeof setTimeout> | null = null
+  /** Animation frame staging post-resize layout reads after CSS property commits paint. */
+  private resizeSettleFrame: number | null = null
+  /** Grace deadline (ms) keeping post-slide ResizeObserver bursts off the synchronous layout path. */
+  private postInteractiveUntil = 0
   /** Optional bridge to a top-level virtualized ChatFlow for off-screen Turn/anchor jumps. */
   private virtualBridge: VirtualFlowBridge | null = null
   /** Pending post-jump alignment frame waiting for a virtualized row to mount. */
@@ -145,34 +149,81 @@ export class ChatViewport {
     scroller.addEventListener('pointermove', this.onScrollingPointerMove, { passive: true })
     for (const type of READING_INTENTS) scroller.addEventListener(type, this.onIntent, { passive: true, capture: true })
     if (typeof ResizeObserver !== 'undefined') {
-      this.observer = new ResizeObserver((entries) => {
-        if (this.elements !== elements) return
-        // During active sash drags or OS window resizes when the reader is not pinned
-        // to the tail (and no closing/paging compensation is active), defer the full
-        // scrollHeight + active-turn probe to settle so every drag frame stays free
-        // of synchronous layout reads.
-        const interactiveResize = this.closing === null
-          && !this.preserving
-          && this.reader?.follow.active !== true
-          && elements.scroller.closest('[data-dragging], [data-width-dragging], [data-window-resizing]') !== null
-        if (interactiveResize) {
-          if (this.resizeSettleTimer !== null) clearTimeout(this.resizeSettleTimer)
-          this.resizeSettleTimer = setTimeout(() => {
-            this.resizeSettleTimer = null
-            if (this.elements !== elements) return
-            this.historyHeight = elements.scroller.clientHeight
-            this.settledContent = elements.scroller.scrollHeight - this.spacerHeight()
-            this.reclaimBelow()
-            this.invalidate()
-            this.pruneHistoryScrolling()
-            this.events?.resize()
-          }, 120)
-          return
-        }
+      const interactiveSelector = '[data-dragging], [data-width-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide]'
+      const cancelResizeSettle = (): void => {
         if (this.resizeSettleTimer !== null) {
           clearTimeout(this.resizeSettleTimer)
           this.resizeSettleTimer = null
         }
+        if (this.resizeSettleFrame !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.resizeSettleFrame)
+          this.resizeSettleFrame = null
+        }
+      }
+      const scheduleCleanRead = (): void => {
+        if (this.resizeSettleFrame !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.resizeSettleFrame)
+          this.resizeSettleFrame = null
+        }
+        const commit = (): void => {
+          this.resizeSettleFrame = null
+          if (this.elements !== elements) return
+          this.historyHeight = elements.scroller.clientHeight
+          this.settledContent = elements.scroller.scrollHeight - this.spacerHeight()
+          this.reclaimBelow()
+          this.invalidate()
+          this.pruneHistoryScrolling()
+          this.events?.resize()
+        }
+        // Stage after one animation frame so settled CSS width writes paint first,
+        // letting this callback read clean layout without forcing a synchronous pass.
+        if (typeof requestAnimationFrame === 'function') {
+          this.resizeSettleFrame = requestAnimationFrame(() => {
+            this.resizeSettleFrame = requestAnimationFrame(commit)
+          })
+        } else {
+          commit()
+        }
+      }
+      const scheduleResizeSettle = (): void => {
+        cancelResizeSettle()
+        this.resizeSettleTimer = setTimeout(() => {
+          this.resizeSettleTimer = null
+          if (this.elements !== elements) return
+          if (elements.scroller.closest(interactiveSelector) !== null) {
+            this.postInteractiveUntil = performance.now() + 260
+            scheduleResizeSettle()
+            return
+          }
+          scheduleCleanRead()
+        }, 120)
+      }
+      this.observer = new ResizeObserver((entries) => {
+        if (this.elements !== elements) return
+        // During active sash drags, window resizes, or sidebar slides when the reader is
+        // not pinned to the tail (and no closing/paging compensation is active), defer the
+        // full scrollHeight + active-turn probe until the gesture settles so animation
+        // frames stay free of synchronous layout reads.
+        const deferrable = this.closing === null
+          && !this.preserving
+          && this.reader?.follow.active !== true
+        const interactiveResize = deferrable
+          && elements.scroller.closest(interactiveSelector) !== null
+        if (interactiveResize) {
+          this.postInteractiveUntil = performance.now() + 260
+          scheduleResizeSettle()
+          return
+        }
+        // Keep ResizeObserver deliveries triggered by post-slide CSS width commits
+        // from forcing a synchronous style pass inside the same frame.
+        const settling = this.resizeSettleTimer !== null
+          || this.resizeSettleFrame !== null
+          || performance.now() < this.postInteractiveUntil
+        if (deferrable && settling) {
+          if (this.resizeSettleTimer === null && this.resizeSettleFrame === null) scheduleCleanRead()
+          return
+        }
+        cancelResizeSettle()
         // Read while layout is still clean, before this callback writes room or scroll positions. Those writes
         // leave the content height unchanged, so it is also the content this frame paints.
         if (entries.some(entry => entry.target === elements.scroller)) this.historyHeight = elements.scroller.clientHeight
@@ -212,6 +263,11 @@ export class ChatViewport {
       clearTimeout(this.resizeSettleTimer)
       this.resizeSettleTimer = null
     }
+    if (this.resizeSettleFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.resizeSettleFrame)
+      this.resizeSettleFrame = null
+    }
+    this.postInteractiveUntil = 0
     if (this.virtualAlignFrame !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.virtualAlignFrame)
       this.virtualAlignFrame = null

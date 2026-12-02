@@ -50,6 +50,19 @@
 .body :global(.md-table-wide) > table {
   position: relative;
   z-index: 1;
+  --dsh-chat-content-width: 0px;
+}
+
+/* Halt --dsh-chat-content-width inheritance before leaf markdown blocks,
+   inline text marks, tables, code blocks, reasoning blocks, and action
+   rows so column-width changes only restyle wide-table breakout wrappers rather
+   than every text/code/table descendant. */
+.body :where(p, h1, h2, h3, h4, h5, h6, pre, hr, blockquote, table, code, strong, em, a),
+.body :global(.tableScroll):not(:global(.md-table-wide)),
+.body :global(.md-code-block),
+.body > .reasoning,
+.actions {
+  --dsh-chat-content-width: 0px;
 }
 
 /* hidden="until-found" keeps a zero-height reasoning box in flex layout, and

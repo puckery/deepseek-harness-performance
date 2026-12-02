@@ -23,6 +23,7 @@ export function observeControlRow(row: HTMLElement): () => void {
       + Math.max(0, widths.length - 1) * parseFloat(style.columnGap)
     row.toggleAttribute('data-model-compact', needed > available)
   }
+  const interactiveSelector = '[data-dragging], [data-width-dragging], [data-window-resizing], [data-sidebar-slide], [data-rightbar-slide]'
   let frame: number | undefined
   let settleTimer: ReturnType<typeof setTimeout> | undefined
   let deferred = false
@@ -35,14 +36,18 @@ export function observeControlRow(row: HTMLElement): () => void {
   const flushDeferred = (): void => {
     if (settleTimer !== undefined) { clearTimeout(settleTimer); settleTimer = undefined }
     if (!deferred) return
+    if (row.closest(interactiveSelector) !== null) {
+      settleTimer = setTimeout(flushDeferred, 80)
+      return
+    }
     deferred = false
     scheduleMeasure()
   }
   const resize = new ResizeObserver(() => {
-    if (row.closest('[data-dragging], [data-width-dragging], [data-window-resizing]') !== null) {
+    if (row.closest(interactiveSelector) !== null) {
       deferred = true
       if (settleTimer !== undefined) clearTimeout(settleTimer)
-      settleTimer = setTimeout(flushDeferred, 60)
+      settleTimer = setTimeout(flushDeferred, 80)
       return
     }
     deferred = false
@@ -50,7 +55,7 @@ export function observeControlRow(row: HTMLElement): () => void {
     scheduleMeasure()
   })
   const onPointerRelease = (): void => {
-    if (deferred) flushDeferred()
+    if (deferred) requestAnimationFrame(flushDeferred)
   }
   window.addEventListener('pointerup', onPointerRelease, { passive: true, capture: true })
   window.addEventListener('pointercancel', onPointerRelease, { passive: true, capture: true })

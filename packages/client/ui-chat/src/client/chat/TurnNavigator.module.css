@@ -23,6 +23,9 @@
      stack covering its floor. ConversationRoot publishes both measurements on
      the scrollport; the fallbacks carry the first paint before its observer
      fires. */
+  /* Turn marks never consume --dsh-chat-content-width; halt inheritance here so
+     column width changes do not restyle every turn indicator button. */
+  --dsh-chat-content-width: 0px;
   --turn-rail-band: calc(
     var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px)
   );

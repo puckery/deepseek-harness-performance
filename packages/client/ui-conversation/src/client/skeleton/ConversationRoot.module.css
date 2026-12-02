@@ -101,10 +101,12 @@
   mask-image: linear-gradient(to left, transparent calc(0.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade));
 }
 
-/* Suppress the gradient alpha-mask render pass while dragging column sashes
-   or resizing the window so every pointer frame avoids re-rasterizing the header. */
+/* Suppress the gradient alpha-mask render pass while dragging column sashes,
+   resizing the window, or sliding sidebars so transitions avoid re-rasterizing the header. */
 :global([data-dragging]) .titleCluster,
-:global([data-window-resizing]) .titleCluster {
+:global([data-window-resizing]) .titleCluster,
+:global([data-sidebar-slide]) .titleCluster,
+:global([data-rightbar-slide]) .titleCluster {
   mask-image: none;
 }
 

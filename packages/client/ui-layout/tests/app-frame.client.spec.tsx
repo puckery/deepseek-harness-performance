@@ -881,4 +881,55 @@ describe('sidebar drawer', () => {
     expect(sidebarOwner().collapsed).toBe(true)
     expect(tracks(frame)).toEqual([0, 0])
   })
+
+  it('defers rightbar grid-track commitment while its GPU transform slide runs and skips left-sidebar animation', async () => {
+    const { frame, instance, sidebarOwner } = mountFrame()
+    const rightbarCol = frame.querySelector<HTMLElement>('[data-rightbar-col]')!
+    const makeTransition = () => {
+      const done = Promise.withResolvers<Animation>()
+      let state: AnimationPlayState = 'running'
+      const animation = {
+        transitionProperty: 'transform',
+        get playState() { return state },
+        finished: done.promise,
+      } as CSSTransition
+      return {
+        animation,
+        finish: () => { state = 'finished'; done.resolve(animation) },
+      }
+    }
+    const origGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, 'getAnimations')
+    const cancelledSlide = makeTransition()
+    Object.defineProperty(rightbarCol, 'getAnimations', {
+      configurable: true,
+      value: () => [cancelledSlide.animation],
+    })
+    try {
+      act(() => { instance.actions.openRightbar(true, false) })
+      // Pure rightbar open holds grid track at 0 until slide lands and keeps left sidebar static.
+      expect(tracks(frame)).toEqual([280, 0])
+      expect(sidebarOwner().animating).toBe(false)
+      expect(frame.dataset.rightbarSlide).toBe('open')
+
+      // Closing mid-slide cancels pending track commit without ever resizing the center column.
+      act(() => { instance.actions.closeRightbar() })
+      expect(tracks(frame)).toEqual([280, 0])
+      await act(async () => { cancelledSlide.finish(); await cancelledSlide.animation.finished })
+      expect(tracks(frame)).toEqual([280, 0])
+
+      // Opening and letting the GPU transition finish commits the grid track cleanly.
+      const completedSlide = makeTransition()
+      Object.defineProperty(rightbarCol, 'getAnimations', {
+        configurable: true,
+        value: () => [completedSlide.animation],
+      })
+      act(() => { instance.actions.openRightbar(true, false) })
+      expect(tracks(frame)).toEqual([280, 0])
+      await act(async () => { completedSlide.finish(); await completedSlide.animation.finished })
+      expect(tracks(frame)[1]).toBeGreaterThan(0)
+    } finally {
+      if (origGetAnimations === undefined) Reflect.deleteProperty(rightbarCol, 'getAnimations')
+      else Object.defineProperty(rightbarCol, 'getAnimations', origGetAnimations)
+    }
+  })
 })

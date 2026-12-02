@@ -775,3 +775,29 @@ it.each([false, true])('moves hidden sidebar focus only to an available opener (
   expect(document.activeElement).toBe(expected)
   if (hasOpener) expect(expected.hasAttribute('data-dsh-automatic-focus')).toBe(true)
 })
+
+it('updates the preload Windows menu offset directly and skips pointermove reads while a drag holds a button', () => {
+  document.documentElement.setAttribute('data-windows-titlebar', '')
+  const menu = document.createElement('div')
+  menu.setAttribute('data-windows-menu', '')
+  document.body.append(menu)
+  try {
+    const h = mountShell({ collapsed: false, width: 260 })
+    expect(menu.style.getPropertyValue('--dsh-windows-menu-start')).toBe('')
+    h.rerender({ collapsed: true, width: 0 })
+    expect(menu.style.getPropertyValue('--dsh-windows-menu-start')).toBe('84px')
+    h.rerender({ collapsed: false, width: 260 })
+    expect(menu.style.getPropertyValue('--dsh-windows-menu-start')).toBe('')
+
+    const root = screen.getByTestId('region').closest('[class*="root"]') as HTMLElement
+    const rectSpy = vi.spyOn(root, 'getBoundingClientRect')
+    fireEvent.pointerMove(root, { buttons: 1, clientX: 50, clientY: 50 })
+    expect(rectSpy).not.toHaveBeenCalled()
+
+    cleanup()
+    expect(menu.style.getPropertyValue('--dsh-windows-menu-start')).toBe('')
+  } finally {
+    menu.remove()
+    document.documentElement.removeAttribute('data-windows-titlebar')
+  }
+})

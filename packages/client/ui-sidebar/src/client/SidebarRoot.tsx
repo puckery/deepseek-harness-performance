@@ -18,7 +18,7 @@
  * scrollbar indirection away while it is elsewhere, so a list the user is not
  * pointing at carries no bar.
  */
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {
@@ -200,9 +200,28 @@ export function SidebarRoot({
   // (no 56px icon rail). Keep them mounted in wide mode so collapse/expand never tears down and
   // remounts WorkspaceBrowser / SessionTree (~55ms JS spike per toggle).
   const bodyWide = windowsTitlebar ? true : wide
+  const collapsedRef = useRef(collapsed)
+  collapsedRef.current = collapsed
+  const expandSidebar = useCallback(() => {
+    if (collapsedRef.current) toggleSidebar()
+  }, [toggleSidebar])
   const [scrollHandoff] = useState(createScrollHandoff)
   const sectionHookContext = useMemo<SidebarSectionHookContext>(
     () => ({ useSectionScroller: scrollHandoff.useSectionScroller }), [scrollHandoff],
+  )
+  // Memoize heavy sidebar slot trees so toggling collapsed/width on Windows (where bodyWide stays true)
+  // never reconciles WorkspaceBrowser / SessionTree and its 90+ session rows synchronously.
+  const workspacesRegion = useMemo(() => renderSlot('sidebar.workspaces', {
+    wide: bodyWide,
+    expandSidebar,
+  }, { hookContext: sectionHookContext }), [renderSlot, bodyWide, expandSidebar, sectionHookContext])
+  const footerActionsRegion = useMemo(
+    () => renderSlot('sidebar.footer.action', { wide: bodyWide }),
+    [renderSlot, bodyWide],
+  )
+  const settingsRegion = useMemo(
+    () => renderSlot('sidebar.settings', { wide: bodyWide }),
+    [renderSlot, bodyWide],
   )
   // The Windows titlebar hosts the New Session controls while the sidebar is collapsed.
   const openNewSession = (): void => {
@@ -441,10 +460,7 @@ export function SidebarRoot({
             </nav>
           )}
           <div className={css.regionArea}>
-            {renderSlot('sidebar.workspaces', {
-              wide: bodyWide,
-              expandSidebar: () => { if (collapsed) toggleSidebar() },
-            }, { hookContext: sectionHookContext })}
+            {workspacesRegion}
           </div>
         </div>
         <span className={css.scrollFade} aria-hidden="true" />
@@ -457,10 +473,10 @@ export function SidebarRoot({
       {/* Footer actions stack above Settings in both sidebar widths. */}
       <div className={css.footArea}>
         <div className={css.footerActions}>
-          {renderSlot('sidebar.footer.action', { wide: bodyWide })}
+          {footerActionsRegion}
         </div>
         <div className={css.settingsArea}>
-          {renderSlot('sidebar.settings', { wide: bodyWide })}
+          {settingsRegion}
         </div>
       </div>
     </div>
